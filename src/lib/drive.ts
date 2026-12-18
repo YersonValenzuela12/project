@@ -79,3 +79,9 @@ export function openUrl(p: ParsedDrive): string {
 export function thumbnailUrl(p: ParsedDrive, width = 800): string {
   return `https://drive.google.com/thumbnail?id=${p.id}&sz=w${width}`;
 }
+
+// Address that serves the file itself (used by Selecom's own video player on phones).
+// It works for files shared as "anyone with the link"; if Google refuses it, the viewer falls back to Drive's own player.
+export function directVideoUrl(p: ParsedDrive): string {
+  return `https://drive.usercontent.google.com/download?id=${p.id}&export=download&confirm=t`;
+}

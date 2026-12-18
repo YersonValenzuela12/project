@@ -6,6 +6,8 @@ import { PageHeader } from '@/components/PageHeader';
 import { Card, SectionHeader, Badge, ProgressBar } from '@/components/ui';
 import { LineChart, BarChart, DonutChart, HorizontalBars } from '@/components/charts';
 import { supabase } from '@/lib/supabase';
+import { useAuth } from '@/lib/auth';
+import { exportReportPdf, exportReportExcel } from '@/lib/reportExport';
 
 const SERVICE_TYPE_COLORS: Record<string, string> = {
   CCTV: '#2563eb',
@@ -130,7 +132,21 @@ export function ReportsPage() {
     })();
   }, []);
 
-  const notReady = () => alert('La exportación estará disponible próximamente.');
+  const { profile } = useAuth();
+  const [exporting, setExporting] = useState<'pdf' | 'excel' | null>(null);
+
+  // Writes out exactly what this screen shows (what this account is allowed to read).
+  const doExport = async (kind: 'pdf' | 'excel') => {
+    setExporting(kind);
+    try {
+      const data = { generatedAt: new Date(), generatedBy: profile?.full_name ?? '', kpis, monthlyCreated, byService, byPriority, weeklyCompleted, leaderboard };
+      if (kind === 'pdf') await exportReportPdf(data); else await exportReportExcel(data);
+    } catch {
+      alert('No se pudo generar el archivo. Inténtalo de nuevo.');
+    } finally {
+      setExporting(null);
+    }
+  };
 
   if (loading) {
     return (
@@ -147,16 +163,14 @@ export function ReportsPage() {
         title="Reportes y Analítica"
         subtitle="Desempeño operativo e indicadores del equipo"
         breadcrumbs={['Inicio', 'Administrador', 'Reportes']}
-
-      />
-        {/*   estubo dentro de arriba}
         actions={
           <>
-            <button className="btn-secondary" onClick={notReady}><FileSpreadsheet size={15} /> Exportar Excel</button>
-            <button className="btn-primary" onClick={notReady}><FileDown size={15} /> Exportar PDF</button>
+            <button className="btn-secondary" onClick={() => doExport('excel')} disabled={exporting !== null}><FileSpreadsheet size={15} /> {exporting === 'excel' ? 'Generando…' : 'Exportar Excel'}</button>
+            <button className="btn-primary" onClick={() => doExport('pdf')} disabled={exporting !== null}><FileDown size={15} /> {exporting === 'pdf' ? 'Generando…' : 'Exportar PDF'}</button>
           </>
         }
-   */}
+      />
+
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
         <KpiCard label="Órdenes Totales" value={String(kpis.total)} icon={Clock} />
         <KpiCard label="Completadas" value={String(kpis.completed)} icon={CheckCircle2} />

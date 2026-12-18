@@ -30,6 +30,8 @@ import { logActivity } from '@/lib/activityLog';
 import { startOtTrackingLoop } from '@/lib/otTracking';
 import { TrainingPage } from '@/pages/technician/TrainingPage';
 import { TrainingAdminPage } from '@/pages/admin/TrainingAdminPage';
+import { BudgetsPlaceholder } from '@/pages/common/BudgetsPlaceholder';
+import { CustomerServicePage } from '@/pages/coordinadorDeOperaciones/CustomerServicePage';
 
 const BREADCRUMB_ROLE_LABEL: Record<Role, string> = {
   admin: 'Administrator',
@@ -120,6 +122,10 @@ function App() {
         return <TrainingPage />;
       case 'training_admin':
         return <TrainingAdminPage />;  
+      case 'customer_service':
+        return <CustomerServicePage externalQuery={globalQuery} />;
+      case 'budgets':
+        return <BudgetsPlaceholder />;
       case 'forms':
         return <FormsPage />;
         case 'workspace':

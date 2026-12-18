@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { FileText, Table as TableIcon, Eye, EyeOff, X } from 'lucide-react';
 import { supabase } from './supabase';
 import { cn } from './utils';
@@ -112,25 +112,55 @@ function NoteView({ s }: { s: AttachmentSnapshot }) {
   );
 }
 
+const BORDER_SNAP = '2px solid #1f2937';
+const snapBorders = (bd: any): CSSProperties => ({
+  ...(bd?.t ? { borderTop: BORDER_SNAP } : null),
+  ...(bd?.r ? { borderRight: BORDER_SNAP } : null),
+  ...(bd?.b ? { borderBottom: BORDER_SNAP } : null),
+  ...(bd?.l ? { borderLeft: BORDER_SNAP } : null),
+});
+
 function TableView({ s }: { s: AttachmentSnapshot }) {
   const cols = [...(s.columns ?? [])].sort((a, b) => a.position - b.position);
   const rows = [...(s.rows ?? [])].sort((a, b) => a.position - b.position);
   const cellMap = new Map<string, any>((s.cells ?? []).map((c: any) => [`${c.row_id}:${c.column_id}`, c]));
+
+  // Merged cells: the top-left cell carries how many rows/columns it covers; the cells under it are not drawn.
+  const covered = new Set<string>();
+  rows.forEach((row, r) => cols.forEach((col, c) => {
+    const st = cellMap.get(`${row.id}:${col.id}`)?.style;
+    const rs = Math.min(st?.rs ?? 1, rows.length - r);
+    const cs = Math.min(st?.cs ?? 1, cols.length - c);
+    if (rs <= 1 && cs <= 1) return;
+    for (let rr = r; rr < r + rs; rr++) for (let cc = c; cc < c + cs; cc++) if (rr !== r || cc !== c) covered.add(`${rr}:${cc}`);
+  }));
+
+  // Merged titles: the first title carries how many columns it covers; the titles under it are not drawn.
+  const hdrCovered = new Set<number>();
+  cols.forEach((col, c) => {
+    const cs = Math.min(col.style?.cs ?? 1, cols.length - c);
+    for (let k = c + 1; k < c + cs; k++) hdrCovered.add(k);
+  });
 
   return (
     <div className="overflow-auto border border-ink-200 rounded-lg max-h-72">
       <table className="w-full border-collapse text-xs">
         <thead>
           <tr>
-            {cols.map((col) => {
+            {cols.map((col, ci) => {
+              if (hdrCovered.has(ci)) return null;
               const st = col.style ?? {};
               const bg = resolveColor(col.color);
+              const hcs = Math.min(st.cs ?? 1, cols.length - ci);
               return (
                 <th
                   key={col.id}
+                  colSpan={hcs > 1 ? hcs : undefined}
                   className="border border-ink-200 px-2 py-1.5 bg-ink-50"
                   style={{
                     ...(bg !== 'transparent' ? { backgroundColor: bg } : {}),
+                    ...snapBorders(st.bd),
+                    fontSize: st.fs ?? undefined,
                     textAlign: (st.a ?? 'left') as any,
                     fontWeight: st.b === false ? 400 : 700,
                     fontStyle: st.i ? 'italic' : 'normal',
@@ -146,24 +176,32 @@ function TableView({ s }: { s: AttachmentSnapshot }) {
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => (
+          {rows.map((row, r) => (
             <tr key={row.id}>
-              {cols.map((col) => {
-                const c = cellMap.get(`${row.id}:${col.id}`);
-                const st = c?.style ?? {};
+              {cols.map((col, c) => {
+                if (covered.has(`${r}:${c}`)) return null;
+                const cell = cellMap.get(`${row.id}:${col.id}`);
+                const st = cell?.style ?? {};
                 const type = st.t ?? col.data_type ?? 'text';
-                const bg = resolveColor(c?.color);
-                let value = c?.value ?? '';
+                const bg = resolveColor(cell?.color);
+                let value = cell?.value ?? '';
                 if (type === 'date' && /^\d{4}-\d{2}-\d{2}/.test(value)) {
                   const [y, m, d] = value.slice(0, 10).split('-');
                   value = `${d}/${m}/${y}`;
                 }
+                const rs = Math.min(st.rs ?? 1, rows.length - r);
+                const cs = Math.min(st.cs ?? 1, cols.length - c);
                 return (
                   <td
                     key={col.id}
+                    rowSpan={rs > 1 ? rs : undefined}
+                    colSpan={cs > 1 ? cs : undefined}
                     className="border border-ink-200 px-2 py-1.5"
                     style={{
                       backgroundColor: bg,
+                      ...snapBorders(st.bd),
+                      fontSize: st.fs ?? undefined,
+                      verticalAlign: 'middle',
                       textAlign: (st.a ?? (type === 'number' ? 'right' : 'left')) as any,
                       fontWeight: st.b ? 700 : 400,
                       fontStyle: st.i ? 'italic' : 'normal',

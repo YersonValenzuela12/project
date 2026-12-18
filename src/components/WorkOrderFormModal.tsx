@@ -484,11 +484,11 @@ export function WorkOrderFormModal({
         )}
 
                <div>
-          <label className="label">Fecha Reprogramada</label>
+          <label className="label">Fecha Programada</label>
           <input type="date" className="input" value={scheduledDate} onChange={(e) => setScheduledDate(e.target.value)} />
           {dateChanged && (
             <p className="text-xs text-amber-600 mt-1">
-              Reprogramada · antes: {new Date(`${originalDate}T00:00:00`).toLocaleDateString('es-PE', { day: 'numeric', month: 'short' })}
+              Programada · antes: {new Date(`${originalDate}T00:00:00`).toLocaleDateString('es-PE', { day: 'numeric', month: 'short' })}
             </p>
           )}
         </div>

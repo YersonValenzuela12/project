@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import {
   LayoutDashboard, Users, ShieldCheck, Calendar, FileText, BarChart3, Settings,
   Bell, Search, ChevronDown, LogOut, UserCircle, HelpCircle, Building2,
-  ClipboardList, History, FolderOpen, FormInput, Wrench, MapPin, Clock, GraduationCap,
+  ClipboardList, History, FolderOpen, FormInput, Wrench, MapPin, Clock, GraduationCap, Receipt, Phone,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Logo } from '@/components/Logo';
@@ -10,8 +10,10 @@ import { Avatar } from '@/components/ui';
 import type { Role } from '@/data/mockData';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/lib/auth';
+import { useModules } from '@/lib/modules';
 
-type NavConfig = { label: string; icon: typeof LayoutDashboard; page: string };
+// `module`: the item only shows while that module is switched on for the person's role (see useModules).
+type NavConfig = { label: string; icon: typeof LayoutDashboard; page: string; module?: string };
 
 const navByRole: Record<Role, { group: string; items: NavConfig[] }[]> = {
   admin: [
@@ -31,6 +33,9 @@ const navByRole: Record<Role, { group: string; items: NavConfig[] }[]> = {
       { label: 'Documentos', icon: FolderOpen, page: 'documents' },
       { label: 'Reportes', icon: BarChart3, page: 'reports' },
       { label: 'Solicitudes', icon: FormInput, page: 'form_requests' },
+    ]},
+    { group: 'Comercial', items: [
+      { label: 'Presupuestos', icon: Receipt, page: 'budgets', module: 'budgets' },
     ]},
     { group: 'Sistema', items: [
       { label: 'Auditar Logeos', icon: History, page: 'audit' },
@@ -81,19 +86,27 @@ const navByRole: Record<Role, { group: string; items: NavConfig[] }[]> = {
     { group: 'Mi Area de Trabajo', items: [
       { label: 'Panel de Control', icon: LayoutDashboard, page: 'dashboard' },
     ]},
+    { group: 'Clientes', items: [
+      { label: 'Atención al cliente', icon: Phone, page: 'customer_service', module: 'customer_service' },
+    ]},
     { group: 'Planificación', items: [
       { label: 'Calendario', icon: Calendar, page: 'calendar' },
       { label: 'Ordenes de trabajo', icon: ClipboardList, page: 'workorders' },
     ]},
-    { group: 'Equipo', items: [
+    { group: 'Personal', items: [
       { label: 'Supervisores', icon: Building2, page: 'supervisors' },
       { label: 'Tecnicos', icon: Wrench, page: 'technicians' },
       { label: 'Asistencia', icon: Clock, page: 'attendance' },
     ]},
-    { group: 'Recursos', items: [
-      { label: 'Documentos', icon: FolderOpen, page: 'documents' },
+    { group: 'Seguimiento', items: [
       { label: 'Solicitudes', icon: FormInput, page: 'form_requests' },
       { label: 'Reportes', icon: BarChart3, page: 'reports' },
+    ]},
+    { group: 'Comercial', items: [
+      { label: 'Presupuestos', icon: Receipt, page: 'budgets', module: 'budgets' },
+    ]},
+    { group: 'Recursos', items: [
+      { label: 'Documentos', icon: FolderOpen, page: 'documents' },
       { label: 'Capacitación técnica', icon: GraduationCap, page: 'training' },
     ]},
   ],
@@ -104,6 +117,7 @@ const navByRole: Record<Role, { group: string; items: NavConfig[] }[]> = {
 // la barra simplemente no se muestra.
 const SEARCH_PLACEHOLDER: Record<string, string> = {
   workorders: 'Buscar por cliente, código o servicio…',
+  customer_service: 'Buscar por cliente, contacto o asunto…',
   today: 'Buscar por cliente o código…',
   technicians: 'Buscar técnico…',
   supervisors: 'Buscar supervisor…',
@@ -140,6 +154,7 @@ export function Shell({ role, page, setPage, onLogout, searchQuery, onSearchChan
   const [mobileOpen, setMobileOpen] = useState(false);
   const [notifs, setNotifs] = useState<any[]>([]);
   const { profile } = useAuth();
+  const modules = useModules();
   const userName = profile?.full_name ?? 'User';
   const userEmail = profile?.email ?? '';
   const userTitle = profile?.title ?? '';
@@ -147,7 +162,7 @@ export function Shell({ role, page, setPage, onLogout, searchQuery, onSearchChan
   const userAvatarColor = profile?.avatar_color ?? 'bg-primary-600';
   const [hasTraining, setHasTraining] = useState(false);
   const nav = navByRole[role]
-    .map((group) => ({ ...group, items: group.items.filter((item) => item.page !== 'training' || hasTraining) }))
+    .map((group) => ({ ...group, items: group.items.filter((item) => (item.page !== 'training' || hasTraining) && (!item.module || modules.has(item.module))) }))
     .filter((group) => group.items.length > 0);
   const searchPlaceholder = SEARCH_PLACEHOLDER[page];
   const showSearch = !!searchPlaceholder;

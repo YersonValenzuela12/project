@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type KeyboardEvent as ReactKeyboardEvent, type CSSProperties, type ReactNode } from 'react';
 import {
   FileText, Table as TableIcon, Plus, X, Share2, Trash2, Search, Archive, ArchiveRestore, Copy,
-  History, CheckCircle2, ClipboardCopy, Type, Palette, AlignLeft, AlignCenter, AlignRight, Undo2, RotateCcw,
+  History, CheckCircle2, ClipboardCopy, Type, Palette, AlignLeft, AlignCenter, AlignRight, Undo2, RotateCcw, Square,
 } from 'lucide-react';
 import { PageHeader } from '@/components/PageHeader';
 import { Card, Avatar, Badge } from '@/components/ui';
@@ -68,7 +68,35 @@ const saveRecent = (hex: string): string[] => {
 };
 
 type CellType = 'text' | 'number' | 'date' | 'status';
-type CellStyle = { b?: boolean; i?: boolean; u?: boolean; up?: boolean; a?: 'left' | 'center' | 'right'; t?: CellType };
+// Borders drawn around a cell (top, right, bottom, left).
+type Borders = { t?: boolean; r?: boolean; b?: boolean; l?: boolean };
+type CellStyle = {
+  b?: boolean; i?: boolean; u?: boolean; up?: boolean; a?: 'left' | 'center' | 'right'; t?: CellType;
+  fs?: number; // font size in px (12 by default)
+  rs?: number; cs?: number; // merged cell: how many rows / columns it covers. Stored only on its top-left cell.
+  bd?: Borders;
+};
+type BorderMode = 'all' | 'outside' | 'top' | 'bottom' | 'left' | 'right' | 'none';
+const FONT_SIZES = [10, 11, 12, 14, 16, 18, 20, 24];
+const DEFAULT_FONT = 12;
+const BORDER_CSS = '2px solid #1f2937';
+const BORDER_OPTIONS: { mode: BorderMode; label: string }[] = [
+  { mode: 'all', label: 'Todos los bordes' },
+  { mode: 'outside', label: 'Borde exterior' },
+  { mode: 'top', label: 'Borde superior' },
+  { mode: 'bottom', label: 'Borde inferior' },
+  { mode: 'left', label: 'Borde izquierdo' },
+  { mode: 'right', label: 'Borde derecho' },
+  { mode: 'none', label: 'Sin bordes' },
+];
+type MergeMode = 'all' | 'rows' | 'cols' | 'split';
+const BORDER_SHORT: Record<BorderMode, string> = { all: 'Todos', outside: 'Exterior', top: 'Arriba', bottom: 'Abajo', left: 'Izquierda', right: 'Derecha', none: 'Ninguno' };
+const borderStyle = (bd?: Borders): CSSProperties => ({
+  ...(bd?.t ? { borderTop: BORDER_CSS } : null),
+  ...(bd?.r ? { borderRight: BORDER_CSS } : null),
+  ...(bd?.b ? { borderBottom: BORDER_CSS } : null),
+  ...(bd?.l ? { borderLeft: BORDER_CSS } : null),
+});
 type Sel = { r1: number; r2: number; c1: number; c2: number };
 
 const colLetter = (index: number) => {
@@ -139,8 +167,123 @@ const toEditorHtml = (raw: string): string =>
 // ---------------------------------------------------------------------------
 type ToolbarState = { b?: boolean; i?: boolean; u?: boolean; up?: boolean; a?: string | null };
 
+// True on phones (narrow screens). The editor uses it to switch to a touch-friendly layout.
+function useIsMobile(): boolean {
+  const query = '(max-width: 639px)';
+  const [mobile, setMobile] = useState(() => typeof window !== 'undefined' && window.matchMedia(query).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(query);
+    const on = () => setMobile(mq.matches);
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, []);
+  return mobile;
+}
+
+// A menu that opens under its button on a computer and as a sheet from the bottom of the screen on a phone,
+// so it can never be cut off by the edge of the screen.
+function ToolbarPanel({
+  anchor, onClose, title, width = 220, children,
+}: {
+  anchor: HTMLElement | null;
+  onClose: () => void;
+  title?: string;
+  width?: number;
+  children: ReactNode;
+}) {
+  const phone = typeof window !== 'undefined' && window.innerWidth < 640;
+  if (phone) {
+    return (
+      <>
+        <div className="fixed inset-0 z-[65] bg-black/40" onClick={onClose} />
+        <div
+          className="fixed inset-x-0 bottom-0 z-[66] bg-white rounded-t-2xl shadow-2xl px-4 pt-3 overflow-y-auto"
+          style={{ maxHeight: '75vh', paddingBottom: 'max(16px, env(safe-area-inset-bottom))' }}
+        >
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-sm font-semibold text-ink-900">{title}</span>
+            <button type="button" onClick={onClose} className="h-9 w-9 -mr-2 rounded-md hover:bg-ink-100 flex items-center justify-center text-ink-500" aria-label="Cerrar">
+              <X size={18} />
+            </button>
+          </div>
+          {children}
+        </div>
+      </>
+    );
+  }
+  const rect = anchor?.getBoundingClientRect();
+  const left = rect ? Math.min(Math.max(8, rect.left), window.innerWidth - width - 8) : 8;
+  const top = rect ? rect.bottom + 4 : 60;
+  return (
+    <>
+      <div className="fixed inset-0 z-[65]" onClick={onClose} />
+      <div
+        className="fixed z-[66] bg-white border border-ink-200 rounded-xl shadow-pop p-2 overflow-y-auto"
+        style={{ top, left, width, maxHeight: `calc(100vh - ${top + 12}px)` }}
+      >
+        {children}
+      </div>
+    </>
+  );
+}
+
+// Small drawing of a cell with the chosen sides in bold, so the border options can be picked by looking.
+function BorderGlyph({ mode }: { mode: BorderMode }) {
+  const on = (side: 't' | 'r' | 'b' | 'l') =>
+    mode === 'all' || mode === 'outside' ||
+    (mode === 'top' && side === 't') || (mode === 'bottom' && side === 'b') ||
+    (mode === 'left' && side === 'l') || (mode === 'right' && side === 'r');
+  const line = (x1: number, y1: number, x2: number, y2: number, active: boolean) => (
+    <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={active ? '#111827' : '#cbd5e1'} strokeWidth={active ? 2.4 : 1} strokeLinecap="round" strokeDasharray={active ? undefined : '1.5 2.5'} />
+  );
+  return (
+    <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
+      {mode === 'all' && <path d="M13 4v18M4 13h18" stroke="#111827" strokeWidth="1.2" strokeLinecap="round" />}
+      {line(4, 4, 22, 4, on('t'))}
+      {line(22, 4, 22, 22, on('r'))}
+      {line(4, 22, 22, 22, on('b'))}
+      {line(4, 4, 4, 22, on('l'))}
+    </svg>
+  );
+}
+
+function RangeIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2" y="2" width="12" height="12" rx="1.5" strokeDasharray="2.2 2" />
+      <circle cx="2.5" cy="2.5" r="1.6" fill="currentColor" stroke="none" />
+      <circle cx="13.5" cy="13.5" r="1.6" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+function DotsIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <circle cx="3" cy="8" r="1.4" /><circle cx="8" cy="8" r="1.4" /><circle cx="13" cy="8" r="1.4" />
+    </svg>
+  );
+}
+
+const MERGE_ITEMS: { mode: MergeMode; label: string; hint: string }[] = [
+  { mode: 'all', label: 'Combinar y centrar', hint: 'Une todo lo seleccionado en una sola celda' },
+  { mode: 'rows', label: 'Combinar cada fila', hint: 'Une las celdas de cada fila, hacia el lado' },
+  { mode: 'cols', label: 'Combinar cada columna', hint: 'Une las celdas de cada columna, hacia abajo' },
+  { mode: 'split', label: 'Separar celdas', hint: 'Deshace las celdas combinadas de la selección' },
+];
+
+function MergeIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="1.5" y="3" width="13" height="10" rx="1.5" />
+      <path d="M1.5 8h3.5M14.5 8H11M5 8l1.6-1.6M5 8l1.6 1.6M11 8L9.4 6.4M11 8L9.4 9.6" />
+    </svg>
+  );
+}
+
 function FormatToolbar({
   state, disabled, onBold, onItalic, onUnderline, onAlign, onUpper, onColor, onColorOpen, currentColor, typeValue, onType,
+  fontSize, onFontSize, onMerge, mergeActive, onBorder, multiSelect, onToggleMulti,
 }: {
   state: ToolbarState;
   disabled?: boolean;
@@ -154,32 +297,45 @@ function FormatToolbar({
   currentColor?: string | null;
   typeValue?: string | null;
   onType?: (t: CellType) => void;
+  fontSize?: number | null;
+  onFontSize?: (n: number) => void;
+  onMerge?: (mode: MergeMode) => void;
+  mergeActive?: boolean;
+  onBorder?: (mode: BorderMode) => void;
+  multiSelect?: boolean;
+  onToggleMulti?: () => void;
 }) {
-  const [colorPos, setColorPos] = useState<{ top: number; left: number } | null>(null);
-  const [typeOpen, setTypeOpen] = useState(false);
+  const mobile = useIsMobile();
+  const [panel, setPanel] = useState<null | 'color' | 'size' | 'border' | 'merge' | 'type'>(null);
   const [hexInput, setHexInput] = useState('');
   const [recents, setRecents] = useState<string[]>([]);
-  const colorBtnRef = useRef<HTMLButtonElement>(null);
+  const colorRef = useRef<HTMLButtonElement>(null);
+  const sizeRef = useRef<HTMLButtonElement>(null);
+  const borderRef = useRef<HTMLButtonElement>(null);
+  const mergeRef = useRef<HTMLButtonElement>(null);
+  const typeRef = useRef<HTMLButtonElement>(null);
 
+  // On a phone the buttons are bigger (easy to touch) and sit in ONE row that scrolls sideways.
+  const dis = disabled ? 'opacity-40 pointer-events-none' : '';
+  const base = mobile ? 'h-10 min-w-[40px] px-2' : 'h-7 min-w-[28px] px-1.5';
   const btn = (active?: boolean) =>
-    cn('h-7 w-7 rounded-md flex items-center justify-center text-sm transition shrink-0', active ? 'bg-primary-100 text-primary-700' : 'text-ink-600 hover:bg-ink-100');
+    cn(base, 'rounded-md flex items-center justify-center gap-1 text-sm transition shrink-0', active ? 'bg-primary-100 text-primary-700' : 'text-ink-600 hover:bg-ink-100');
+  const divider = <span className="w-px h-5 bg-ink-200 mx-0.5 shrink-0" />;
   const noFocusLoss = { onMouseDown: (e: ReactMouseEvent) => e.preventDefault() };
+  const toggle = (p: 'color' | 'size' | 'border' | 'merge' | 'type') => () => setPanel((cur) => (cur === p ? null : p));
 
-  const toggleColor = () => {
-    if (colorPos) { setColorPos(null); return; }
-    onColorOpen?.();
-    const rect = colorBtnRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const width = 272;
-    setColorPos({ top: rect.bottom + 4, left: Math.min(Math.max(8, rect.right - width), window.innerWidth - width - 8) });
-    setHexInput(currentColor ?? '');
-    setRecents(loadRecents());
-    setTypeOpen(false);
+  const openColor = () => {
+    if (panel !== 'color') {
+      onColorOpen?.();
+      setHexInput(currentColor ?? '');
+      setRecents(loadRecents());
+    }
+    toggle('color')();
   };
   const pick = (value: string) => {
     onColor(value);
     if (value !== 'none') setRecents(saveRecent(value));
-    setColorPos(null);
+    setPanel(null);
   };
   const swatch = (hex: string) => (
     <button
@@ -187,82 +343,76 @@ function FormatToolbar({
       type="button"
       {...noFocusLoss}
       onClick={() => pick(hex)}
-      className="h-6 rounded-md border border-ink-200 hover:scale-110 transition"
+      className="h-9 sm:h-6 rounded-md border border-ink-200 hover:scale-110 transition"
       style={{ backgroundColor: hex }}
       title={hex}
     />
   );
   const sectionLabel = (text: string) => <p className="text-[10px] font-semibold uppercase tracking-wide text-ink-400 mt-2.5 mb-1">{text}</p>;
+  const listItem = 'w-full text-left px-3 rounded-lg hover:bg-ink-50 flex items-center gap-3';
 
   return (
-    <div className={cn('flex items-center gap-0.5 border border-ink-200 rounded-lg p-0.5 relative bg-white flex-wrap', disabled && 'opacity-40 pointer-events-none')}>
-      <button type="button" {...noFocusLoss} onClick={onBold} className={cn(btn(state.b), 'font-bold')} title="Negrita">B</button>
-      <button type="button" {...noFocusLoss} onClick={onItalic} className={cn(btn(state.i), 'italic font-serif')} title="Cursiva">I</button>
-      <button type="button" {...noFocusLoss} onClick={onUnderline} className={cn(btn(state.u), 'underline')} title="Subrayado">U</button>
-      <span className="w-px h-4 bg-ink-200 mx-0.5" />
-      <button type="button" {...noFocusLoss} onClick={() => onAlign('left')} className={btn(state.a === 'left')} title="Alinear a la izquierda"><AlignLeft size={14} /></button>
-      <button type="button" {...noFocusLoss} onClick={() => onAlign('center')} className={btn(state.a === 'center')} title="Centrar"><AlignCenter size={14} /></button>
-      <button type="button" {...noFocusLoss} onClick={() => onAlign('right')} className={btn(state.a === 'right')} title="Alinear a la derecha"><AlignRight size={14} /></button>
-      <span className="w-px h-4 bg-ink-200 mx-0.5" />
-      <button type="button" {...noFocusLoss} onClick={onUpper} className={cn(btn(state.up), 'text-[11px] font-semibold')} title="Mayúsculas">AA</button>
-
-      <button ref={colorBtnRef} type="button" {...noFocusLoss} onClick={toggleColor} className={btn(!!colorPos)} title="Color de resaltado"><Palette size={14} /></button>
-      {colorPos && (
+    <div
+      className={cn(
+        'flex items-center gap-0.5 border border-ink-200 rounded-lg p-0.5 relative bg-white',
+        mobile ? 'flex-nowrap overflow-x-auto max-w-full [scrollbar-width:none] [&::-webkit-scrollbar]:hidden' : 'flex-wrap',
+      )}
+    >
+      {onToggleMulti && (
         <>
-          <div className="fixed inset-0 z-[65]" onClick={() => setColorPos(null)} />
-          <div
-            className="fixed z-[66] w-[272px] bg-white border border-ink-200 rounded-xl shadow-pop p-3 overflow-y-auto"
-            style={{ top: colorPos.top, left: colorPos.left, maxHeight: `calc(100vh - ${colorPos.top + 12}px)` }}
+          <button
+            type="button"
+            {...noFocusLoss}
+            onClick={onToggleMulti}
+            className={btn(multiSelect)}
+            title="Seleccionar varias celdas: toca la primera y luego la última"
           >
+            <RangeIcon /> <span className="text-[11px] font-semibold">Varias</span>
+          </button>
+          {divider}
+        </>
+      )}
+
+      <button type="button" {...noFocusLoss} onClick={onBold} className={cn(btn(state.b), 'font-bold', dis)} title="Negrita">B</button>
+      <button type="button" {...noFocusLoss} onClick={onItalic} className={cn(btn(state.i), 'italic font-serif', dis)} title="Cursiva">I</button>
+      <button type="button" {...noFocusLoss} onClick={onUnderline} className={cn(btn(state.u), 'underline', dis)} title="Subrayado">U</button>
+      {divider}
+      <button type="button" {...noFocusLoss} onClick={() => onAlign('left')} className={cn(btn(state.a === 'left'), dis)} title="Alinear a la izquierda"><AlignLeft size={16} /></button>
+      <button type="button" {...noFocusLoss} onClick={() => onAlign('center')} className={cn(btn(state.a === 'center'), dis)} title="Centrar"><AlignCenter size={16} /></button>
+      <button type="button" {...noFocusLoss} onClick={() => onAlign('right')} className={cn(btn(state.a === 'right'), dis)} title="Alinear a la derecha"><AlignRight size={16} /></button>
+      {divider}
+      <button type="button" {...noFocusLoss} onClick={onUpper} className={cn(btn(state.up), 'text-[11px] font-semibold', dis)} title="Mayúsculas">AA</button>
+
+      <button ref={colorRef} type="button" {...noFocusLoss} onClick={openColor} className={cn(btn(panel === 'color'), dis)} title="Color de resaltado"><Palette size={16} /></button>
+      {panel === 'color' && (
+        <ToolbarPanel anchor={colorRef.current} title="Color de resaltado" width={272} onClose={() => setPanel(null)}>
+          <div className="p-1">
             <button
               type="button"
               {...noFocusLoss}
               onClick={() => pick('none')}
-              className="w-full h-7 rounded-md border border-ink-200 text-xs text-ink-600 hover:bg-ink-50 flex items-center justify-center gap-1.5"
+              className="w-full h-10 sm:h-7 rounded-md border border-ink-200 text-sm sm:text-xs text-ink-600 hover:bg-ink-50 flex items-center justify-center gap-1.5"
             >
               <X size={12} /> Sin color
             </button>
-
-            {recents.length > 0 && (
-              <>
-                {sectionLabel('Recientes')}
-                <div className="grid grid-cols-9 gap-1">{recents.map(swatch)}</div>
-              </>
-            )}
-
+            {recents.length > 0 && (<>{sectionLabel('Recientes')}<div className="grid grid-cols-9 gap-1">{recents.map(swatch)}</div></>)}
             {sectionLabel('Clásicos')}
             <div className="grid grid-cols-9 gap-1">{CLASSIC_COLORS.map(swatch)}</div>
-
             {sectionLabel('Paleta')}
             <div className="grid grid-cols-9 gap-1">{PALETTE_GRID.map(swatch)}</div>
-
             {sectionLabel('Grises')}
             <div className="grid grid-cols-9 gap-1">{GRAY_COLORS.map(swatch)}</div>
-
             {sectionLabel('Personalizado')}
             <div className="flex items-center gap-2">
               <input
                 type="color"
                 value={isValidHex(hexInput) ? normalizeHex(hexInput) : '#ffffff'}
                 onChange={(e) => setHexInput(e.target.value)}
-                className="h-8 w-10 p-0 border border-ink-200 rounded cursor-pointer bg-white"
+                className="h-10 sm:h-8 w-12 sm:w-10 p-0 border border-ink-200 rounded cursor-pointer bg-white"
                 title="Elegir un color exacto"
               />
-              <input
-                className="input h-8 text-xs flex-1 font-mono"
-                value={hexInput}
-                onChange={(e) => setHexInput(e.target.value)}
-                placeholder="#f4cccc"
-                maxLength={7}
-              />
-              <button
-                type="button"
-                className="btn-primary h-8 text-xs"
-                disabled={!isValidHex(hexInput)}
-                onClick={() => pick(normalizeHex(hexInput))}
-              >
-                Usar
-              </button>
+              <input className="input h-10 sm:h-8 text-sm sm:text-xs flex-1 font-mono" value={hexInput} onChange={(e) => setHexInput(e.target.value)} placeholder="#f4cccc" maxLength={7} />
+              <button type="button" className="btn-primary h-10 sm:h-8 text-xs" disabled={!isValidHex(hexInput)} onClick={() => pick(normalizeHex(hexInput))}>Usar</button>
             </div>
             {currentColor && (
               <p className="text-[11px] text-ink-400 mt-1.5">
@@ -271,41 +421,107 @@ function FormatToolbar({
               </p>
             )}
           </div>
+        </ToolbarPanel>
+      )}
+
+      {onFontSize && (
+        <>
+          <button ref={sizeRef} type="button" {...noFocusLoss} onClick={toggle('size')} className={cn(btn(panel === 'size'), 'text-[11px] font-medium', dis)} title="Tamaño de letra">
+            <span className="text-[13px] leading-none font-semibold">A</span> {fontSize ?? '—'}
+          </button>
+          {panel === 'size' && (
+            <ToolbarPanel anchor={sizeRef.current} title="Tamaño de letra" width={170} onClose={() => setPanel(null)}>
+              <div className="grid grid-cols-4 sm:grid-cols-2 gap-1.5">
+                {FONT_SIZES.map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    {...noFocusLoss}
+                    onClick={() => { onFontSize(n); setPanel(null); }}
+                    className={cn('h-11 sm:h-8 rounded-lg border text-sm hover:bg-ink-50', fontSize === n ? 'border-primary-500 bg-primary-50 text-primary-700 font-semibold' : 'border-ink-200 text-ink-700')}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+            </ToolbarPanel>
+          )}
+        </>
+      )}
+
+      {onBorder && (
+        <>
+          <button ref={borderRef} type="button" {...noFocusLoss} onClick={toggle('border')} className={cn(btn(panel === 'border'), dis)} title="Bordes"><Square size={16} /></button>
+          {panel === 'border' && (
+            <ToolbarPanel anchor={borderRef.current} title="Bordes" width={236} onClose={() => setPanel(null)}>
+              <div className="grid grid-cols-4 sm:grid-cols-3 gap-2">
+                {BORDER_OPTIONS.map((o) => (
+                  <button
+                    key={o.mode}
+                    type="button"
+                    {...noFocusLoss}
+                    onClick={() => { onBorder(o.mode); setPanel(null); }}
+                    className="rounded-lg border border-ink-200 hover:bg-ink-50 hover:border-primary-400 py-2 flex flex-col items-center gap-1"
+                  >
+                    <BorderGlyph mode={o.mode} />
+                    <span className="text-[11px] text-ink-700">{BORDER_SHORT[o.mode]}</span>
+                  </button>
+                ))}
+              </div>
+            </ToolbarPanel>
+          )}
+        </>
+      )}
+
+      {onMerge && (
+        <>
+          <button ref={mergeRef} type="button" {...noFocusLoss} onClick={toggle('merge')} className={cn(btn(panel === 'merge' || mergeActive), dis)} title="Combinar celdas">
+            <MergeIcon size={16} />
+          </button>
+          {panel === 'merge' && (
+            <ToolbarPanel anchor={mergeRef.current} title="Combinar celdas" width={280} onClose={() => setPanel(null)}>
+              <div className="space-y-1">
+                {MERGE_ITEMS.map((m) => (
+                  <button
+                    key={m.mode}
+                    type="button"
+                    {...noFocusLoss}
+                    onClick={() => { onMerge(m.mode); setPanel(null); }}
+                    className={cn(listItem, 'py-2.5 sm:py-2 flex-col !items-start gap-0', m.mode === 'split' && mergeActive && 'bg-primary-50')}
+                  >
+                    <span className="text-sm font-medium text-ink-900">{m.label}</span>
+                    <span className="text-[11px] text-ink-500">{m.hint}</span>
+                  </button>
+                ))}
+              </div>
+            </ToolbarPanel>
+          )}
         </>
       )}
 
       {onType && (
         <>
-          <span className="w-px h-4 bg-ink-200 mx-0.5" />
-          <div className="relative">
-            <button
-              type="button"
-              {...noFocusLoss}
-              onClick={() => { setTypeOpen((o) => !o); setColorPos(null); }}
-              className={cn('h-7 px-1.5 rounded-md flex items-center gap-1 text-[11px] font-medium transition', typeOpen ? 'bg-primary-100 text-primary-700' : 'text-ink-600 hover:bg-ink-100')}
-              title="Tipo de dato de la celda"
-            >
-              <Type size={13} /> {typeValue ? CELL_TYPE_LABELS[typeValue] : 'Tipo'}
-            </button>
-            {typeOpen && (
-              <>
-                <div className="fixed inset-0 z-[65]" onClick={() => setTypeOpen(false)} />
-                <div className="absolute right-0 top-full mt-1 z-[66] bg-white border border-ink-200 rounded-lg shadow-pop py-1 w-32">
-                  {(Object.entries(CELL_TYPE_LABELS) as [CellType, string][]).map(([val, label]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      {...noFocusLoss}
-                      onClick={() => { onType(val); setTypeOpen(false); }}
-                      className={cn('w-full text-left px-3 py-1.5 text-xs hover:bg-ink-50', typeValue === val && 'font-semibold text-primary-700')}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </>
-            )}
-          </div>
+          {divider}
+          <button ref={typeRef} type="button" {...noFocusLoss} onClick={toggle('type')} className={cn(btn(panel === 'type'), 'text-[11px] font-medium', dis)} title="Tipo de dato de la celda">
+            <Type size={14} /> {typeValue ? CELL_TYPE_LABELS[typeValue] : 'Tipo'}
+          </button>
+          {panel === 'type' && (
+            <ToolbarPanel anchor={typeRef.current} title="Tipo de dato" width={170} onClose={() => setPanel(null)}>
+              <div className="space-y-1">
+                {(Object.entries(CELL_TYPE_LABELS) as [CellType, string][]).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    {...noFocusLoss}
+                    onClick={() => { onType(val); setPanel(null); }}
+                    className={cn(listItem, 'h-11 sm:h-8 text-sm sm:text-xs', typeValue === val && 'font-semibold text-primary-700 bg-primary-50')}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </ToolbarPanel>
+          )}
         </>
       )}
     </div>
@@ -651,8 +867,8 @@ function DocInfoLine({ doc, owner }: { doc: any; owner: any }) {
   );
 }
 
-function ActivityPanel({ docId }: { docId: string }) {
-  const [open, setOpen] = useState(false);
+function ActivityPanel({ docId, startOpen = false }: { docId: string; startOpen?: boolean }) {
+  const [open, setOpen] = useState(startOpen);
   const [entries, setEntries] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -662,6 +878,8 @@ function ActivityPanel({ docId }: { docId: string }) {
     setEntries(data ?? []);
     setLoading(false);
   };
+
+  useEffect(() => { if (startOpen) load(); }, []);
 
   return (
     <div className="mt-4 border-t border-ink-100 pt-3">
@@ -953,6 +1171,11 @@ function TableEditorModal({ doc, myPermission, owner, onClose, onSaved, notify }
   const [cellStyles, setCellStyles] = useState<Map<string, CellStyle>>(new Map());
   const [selection, setSelection] = useState<Sel | null>(null);
   const [anchor, setAnchor] = useState<{ r: number; c: number } | null>(null);
+  const [multi, setMulti] = useState(false); // touch-friendly range selection (tap first cell, then last)
+  const [multiPhase, setMultiPhase] = useState<'first' | 'second'>('first');
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
+  const isMobile = useIsMobile();
   const [undoSnap, setUndoSnap] = useState<TableSnap | null>(null);
   const [dirty, setDirty] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -1024,34 +1247,115 @@ function TableEditorModal({ doc, myPermission, owner, onClose, onSaved, notify }
   // A cell's own type wins; otherwise it inherits the type its column had before (keeps old tables working).
   const effType = (key: string, col: any): CellType => (cellStyles.get(key)?.t ?? col.data_type ?? 'text') as CellType;
 
-  // ---- selection (row -1 is the title row) ----
-  const isSelected = (ri: number, ci: number) =>
-    !!selection && ri >= selection.r1 && ri <= selection.r2 && ci >= selection.c1 && ci <= selection.c2;
+  // ---- merged cells: stored on the top-left cell as rs/cs; the cells it covers are simply not drawn ----
+  const rowIndex = new Map<string, number>(rows.map((r, i): [string, number] => [r.id, i]));
+  const colIndex = new Map<string, number>(columns.map((c, i): [string, number] => [c.id, i]));
+  const merges: Sel[] = [];
+  cellStyles.forEach((st, key) => {
+    if ((st.rs ?? 1) <= 1 && (st.cs ?? 1) <= 1) return;
+    if (isHeaderKey(key)) {
+      // the titles row can only be merged sideways
+      const hc = colIndex.get(key.slice(2));
+      if (hc === undefined || (st.cs ?? 1) <= 1) return;
+      merges.push({ r1: -1, c1: hc, r2: -1, c2: Math.min(columns.length - 1, hc + (st.cs ?? 1) - 1) });
+      return;
+    }
+    const [rid, cid] = key.split(':');
+    const r = rowIndex.get(rid);
+    const c = colIndex.get(cid);
+    if (r === undefined || c === undefined) return;
+    merges.push({
+      r1: r, c1: c,
+      r2: Math.min(rows.length - 1, r + (st.rs ?? 1) - 1),
+      c2: Math.min(columns.length - 1, c + (st.cs ?? 1) - 1),
+    });
+  });
+  const mergeAt = (r: number, c: number): Sel | null =>
+    merges.find((m) => r >= m.r1 && r <= m.r2 && c >= m.c1 && c <= m.c2) ?? null;
+  const isCovered = (r: number, c: number) => {
+    const m = mergeAt(r, c);
+    return !!m && !(m.r1 === r && m.c1 === c);
+  };
+  const spanOf = (r: number, c: number) => {
+    const m = mergeAt(r, c);
+    return m && m.r1 === r && m.c1 === c ? { rs: m.r2 - m.r1 + 1, cs: m.c2 - m.c1 + 1 } : { rs: 1, cs: 1 };
+  };
+  // A selection never cuts a merged cell in half: it grows to include the whole merged cell.
+  const expandForMerges = (s: Sel): Sel => {
+    let cur = { ...s };
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const m of merges) {
+        const overlaps = m.r1 <= cur.r2 && m.r2 >= cur.r1 && m.c1 <= cur.c2 && m.c2 >= cur.c1;
+        const inside = m.r1 >= cur.r1 && m.r2 <= cur.r2 && m.c1 >= cur.c1 && m.c2 <= cur.c2;
+        if (overlaps && !inside) {
+          cur = { r1: Math.min(cur.r1, m.r1), r2: Math.max(cur.r2, m.r2), c1: Math.min(cur.c1, m.c1), c2: Math.max(cur.c2, m.c2) };
+          changed = true;
+        }
+      }
+    }
+    return cur;
+  };
+  const select = (s: Sel) => setSelection(expandForMerges(s));
+  // Style key of the cell that is actually drawn at (r, c): the top-left cell of a merge, or the cell itself. Row -1 = titles.
+  const mergeKey = (m: Sel) => (m.r1 === -1 ? headerKey(columns[m.c1].id) : `${rows[m.r1].id}:${columns[m.c1].id}`);
+  const anchorKeyAt = (r: number, c: number): string | null => {
+    const col = columns[c];
+    if (!col) return null;
+    if (r !== -1 && !rows[r]) return null;
+    const m = mergeAt(r, c);
+    if (m) return mergeKey(m);
+    return r === -1 ? headerKey(col.id) : `${rows[r].id}:${col.id}`;
+  };
+  // Rows grow when a bigger font needs the room.
+  const rowMinHeight = (ri: number) => {
+    let h = isMobile ? 44 : 36;
+    columns.forEach((col) => {
+      const fs = cellStyles.get(`${rows[ri].id}:${col.id}`)?.fs;
+      if (fs) h = Math.max(h, Math.ceil(fs * 1.9));
+    });
+    return h;
+  };
 
+  // ---- selection (row -1 is the title row) ----
   const handleCellMouseDown = (e: ReactMouseEvent, ri: number, ci: number) => {
     if (!canEdit) return;
+    if (multi) {
+      // Touch-friendly range: tap the first cell, then tap the last one. (A phone has no Shift key.)
+      e.preventDefault();
+      if (multiPhase === 'second' && anchor) {
+        select({ r1: Math.min(anchor.r, ri), r2: Math.max(anchor.r, ri), c1: Math.min(anchor.c, ci), c2: Math.max(anchor.c, ci) });
+        setMultiPhase('first');
+      } else {
+        setAnchor({ r: ri, c: ci });
+        select({ r1: ri, r2: ri, c1: ci, c2: ci });
+        setMultiPhase('second');
+      }
+      return;
+    }
     if (e.shiftKey && anchor) {
       e.preventDefault();
-      setSelection({ r1: Math.min(anchor.r, ri), r2: Math.max(anchor.r, ri), c1: Math.min(anchor.c, ci), c2: Math.max(anchor.c, ci) });
+      select({ r1: Math.min(anchor.r, ri), r2: Math.max(anchor.r, ri), c1: Math.min(anchor.c, ci), c2: Math.max(anchor.c, ci) });
     } else {
       setAnchor({ r: ri, c: ci });
-      setSelection({ r1: ri, r2: ri, c1: ci, c2: ci });
+      select({ r1: ri, r2: ri, c1: ci, c2: ci });
     }
   };
   const handleCellFocus = (ri: number, ci: number) => {
-    if (!canEdit) return;
+    if (!canEdit || multi) return;
     setAnchor({ r: ri, c: ci });
     setSelection((prev) => (prev && prev.r1 === ri && prev.r2 === ri && prev.c1 === ci && prev.c2 === ci ? prev : { r1: ri, r2: ri, c1: ci, c2: ci }));
   };
   const selectRow = (ri: number) => {
     if (!canEdit || columns.length === 0) return;
     setAnchor({ r: ri, c: 0 });
-    setSelection({ r1: ri, r2: ri, c1: 0, c2: columns.length - 1 });
+    select({ r1: ri, r2: ri, c1: 0, c2: columns.length - 1 });
   };
   const selectColumn = (ci: number) => {
     if (!canEdit) return;
     setAnchor({ r: -1, c: ci });
-    setSelection({ r1: -1, r2: rows.length - 1, c1: ci, c2: ci });
+    select({ r1: -1, r2: rows.length - 1, c1: ci, c2: ci });
   };
 
   const selectedInfo = (): { key: string; col: any; header: boolean }[] => {
@@ -1061,8 +1365,8 @@ function TableEditorModal({ doc, myPermission, owner, onClose, onSaved, notify }
       for (let c = selection.c1; c <= selection.c2; c++) {
         const col = columns[c];
         if (!col) continue;
-        if (r === -1) out.push({ key: headerKey(col.id), col, header: true });
-        else if (rows[r]) out.push({ key: `${rows[r].id}:${col.id}`, col, header: false });
+        if (r === -1) { if (!isCovered(-1, c)) out.push({ key: headerKey(col.id), col, header: true }); }
+        else if (rows[r] && !isCovered(r, c)) out.push({ key: `${rows[r].id}:${col.id}`, col, header: false });
       }
     }
     return out;
@@ -1122,6 +1426,170 @@ function TableEditorModal({ doc, myPermission, owner, onClose, onSaved, notify }
     });
   };
 
+  // ---- font size, merge, borders and the Enter key ----
+  const applyFontSize = (n: number) => patchStyles((cur) => { if (n === DEFAULT_FONT) delete cur.fs; else cur.fs = n; return cur; });
+
+  const toggleMerge = (mode: MergeMode) => {
+    if (!selection) { notify('Primero elige las celdas. Toca «Varias» y luego la primera y la última celda.'); return; }
+    const sel = expandForMerges(selection); // never cut a merged cell in half
+    const hit = merges.filter((m) => m.r1 <= sel.r2 && m.r2 >= sel.r1 && m.c1 <= sel.c2 && m.c2 >= sel.c1);
+
+    const clearSpan = (next: Map<any, any>, key: string) => {
+      const cur = { ...(next.get(key) ?? {}) };
+      delete cur.rs;
+      delete cur.cs;
+      if (Object.keys(cur).length > 0) next.set(key, cur); else next.delete(key);
+    };
+
+    if (mode === 'split') {
+      // The merged cells go back to being single cells (their contents were never deleted).
+      if (hit.length === 0) { notify('En lo que elegiste no hay celdas combinadas.'); return; }
+      pushUndo();
+      setCellStyles((prev) => {
+        const next = new Map(prev);
+        hit.forEach((m) => clearSpan(next, mergeKey(m)));
+        return next;
+      });
+      return;
+    }
+
+    // What will be merged, as a list of areas. The titles row can only be merged sideways.
+    const hasTitles = sel.r1 === -1;
+    const dataFrom = Math.max(sel.r1, 0);
+    const hasData = sel.r2 >= 0;
+    const width = sel.c2 - sel.c1 + 1;
+    const height = hasData ? sel.r2 - dataFrom + 1 : 0;
+    const areas: Sel[] = [];
+
+    if (mode === 'all') {
+      if (hasData) {
+        if (width * height < 2) { notify('Elige 2 o más celdas para combinarlas.'); return; }
+        areas.push({ r1: dataFrom, r2: sel.r2, c1: sel.c1, c2: sel.c2 });
+      } else if (width >= 2) {
+        areas.push({ r1: -1, r2: -1, c1: sel.c1, c2: sel.c2 });
+      }
+    } else if (mode === 'rows') {
+      if (width < 2) { notify('Para combinar cada fila elige 2 o más columnas.'); return; }
+      for (let r = hasTitles ? -1 : dataFrom; r <= sel.r2; r++) areas.push({ r1: r, r2: r, c1: sel.c1, c2: sel.c2 });
+    } else {
+      if (height < 2) { notify('Para combinar cada columna elige 2 o más filas.'); return; }
+      for (let c = sel.c1; c <= sel.c2; c++) areas.push({ r1: dataFrom, r2: sel.r2, c1: c, c2: c });
+    }
+    if (areas.length === 0) { notify('Elige 2 o más celdas para combinarlas.'); return; }
+
+    pushUndo();
+    setCellStyles((prev) => {
+      const next = new Map(prev);
+      hit.forEach((m) => clearSpan(next, mergeKey(m))); // merges already inside the selection are replaced
+      areas.forEach((a) => {
+        const key = a.r1 === -1 ? headerKey(columns[a.c1].id) : `${rows[a.r1].id}:${columns[a.c1].id}`;
+        const cur = { ...(next.get(key) ?? {}) };
+        const rs = a.r2 - a.r1 + 1;
+        const cs = a.c2 - a.c1 + 1;
+        if (rs > 1) cur.rs = rs; else delete cur.rs;
+        if (cs > 1) cur.cs = cs; else delete cur.cs;
+        cur.a = 'center'; // "merge and center"
+        next.set(key, cur);
+      });
+      return next;
+    });
+    setSelection({ r1: areas[0].r1, r2: areas[0].r1, c1: areas[0].c1, c2: areas[0].c1 });
+  };
+
+  const applyBorder = (mode: BorderMode) => {
+    if (!selection) return;
+    // The cells really drawn inside the selection, with the area each one covers.
+    const targets: { key: string; rect: Sel }[] = [];
+    for (let r = selection.r1; r <= selection.r2; r++) {
+      for (let c = selection.c1; c <= selection.c2; c++) {
+        const col = columns[c];
+        if (!col) continue;
+        if (r === -1) {
+          if (isCovered(-1, c)) continue;
+          const sp = spanOf(-1, c);
+          targets.push({ key: headerKey(col.id), rect: { r1: -1, c1: c, r2: -1, c2: c + sp.cs - 1 } });
+        } else if (rows[r] && !isCovered(r, c)) {
+          const sp = spanOf(r, c);
+          targets.push({ key: `${rows[r].id}:${col.id}`, rect: { r1: r, c1: c, r2: r + sp.rs - 1, c2: c + sp.cs - 1 } });
+        }
+      }
+    }
+    if (targets.length === 0) return;
+
+    // "No border" also clears the facing side of the cells just outside, because an edge belongs to both cells.
+    const neighbours: { key: string; side: keyof Borders }[] = [];
+    if (mode === 'none') {
+      for (let r = selection.r1; r <= selection.r2; r++) {
+        const left = anchorKeyAt(r, selection.c1 - 1);
+        if (left) neighbours.push({ key: left, side: 'r' });
+        const right = anchorKeyAt(r, selection.c2 + 1);
+        if (right) neighbours.push({ key: right, side: 'l' });
+      }
+      for (let c = selection.c1; c <= selection.c2; c++) {
+        const top = selection.r1 > -1 ? anchorKeyAt(selection.r1 - 1, c) : null;
+        if (top) neighbours.push({ key: top, side: 'b' });
+        const bottom = anchorKeyAt(selection.r2 + 1, c);
+        if (bottom) neighbours.push({ key: bottom, side: 't' });
+      }
+    }
+
+    pushUndo();
+    setCellStyles((prev) => {
+      const next = new Map(prev);
+      const edit = (key: string, fn: (bd: Borders) => Borders) => {
+        const cur = { ...(next.get(key) ?? {}) };
+        const bd = fn({ ...(cur.bd ?? {}) });
+        if (bd.t || bd.r || bd.b || bd.l) cur.bd = bd; else delete cur.bd;
+        if (Object.keys(cur).length > 0) next.set(key, cur); else next.delete(key);
+      };
+      targets.forEach(({ key, rect }) => {
+        const top = rect.r1 === selection.r1;
+        const bottom = rect.r2 === selection.r2;
+        const left = rect.c1 === selection.c1;
+        const right = rect.c2 === selection.c2;
+        edit(key, (bd) => {
+          if (mode === 'none') return {};
+          if (mode === 'all') return { t: true, r: true, b: true, l: true };
+          if (mode === 'outside') return { ...bd, t: bd.t || top, b: bd.b || bottom, l: bd.l || left, r: bd.r || right };
+          if (mode === 'top') return top ? { ...bd, t: true } : bd;
+          if (mode === 'bottom') return bottom ? { ...bd, b: true } : bd;
+          if (mode === 'left') return left ? { ...bd, l: true } : bd;
+          return right ? { ...bd, r: true } : bd;
+        });
+      });
+      neighbours.forEach(({ key, side }) => edit(key, (bd) => { const out = { ...bd }; delete out[side]; return out; }));
+      return next;
+    });
+  };
+
+  // Enter moves to the cell below (Shift+Enter: above), like a spreadsheet.
+  const focusCell = (r: number, c: number) => {
+    const m = mergeAt(r, c); // a merged cell is reached through its top-left cell
+    const el = scrollBoxRef.current?.querySelector<HTMLElement>(`[data-cell="${m ? m.r1 : r}:${m ? m.c1 : c}"]`);
+    if (!el) return;
+    el.focus();
+    try { (el as HTMLInputElement).select?.(); } catch { /* some input types cannot select their text */ }
+  };
+  const moveFocusVertical = (ri: number, ci: number, dir: 1 | -1) => {
+    const m = mergeAt(ri, ci);
+    const target = dir === 1 ? (m ? m.r2 : ri) + 1 : (m ? m.r1 : ri) - 1;
+    if (target < -1) return;
+    if (target >= rows.length) {
+      // On the last row, Enter on a filled cell starts a new row, so typing a list never stops at the bottom.
+      if (dir === 1 && ri >= 0) {
+        const filled = (cells.get(`${rows[ri].id}:${columns[ci].id}`) ?? '').trim() !== '';
+        if (filled) { pendingFocus.current = { r: rows.length, c: ci }; addRow(); }
+      }
+      return;
+    }
+    focusCell(target, ci);
+  };
+  const onCellKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>, ri: number, ci: number) => {
+    if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    moveFocusVertical(ri, ci, e.shiftKey ? -1 : 1);
+  };
+
   const infos = selectedInfo();
   const flagOn = (f: 'b' | 'i' | 'u' | 'up') => infos.length > 0 && infos.every((s) => isFlagOn(s.key, f));
   const aligns = infos.map((s) => cellStyles.get(s.key)?.a ?? (!s.header && effType(s.key, s.col) === 'number' ? 'right' : 'left'));
@@ -1130,6 +1598,10 @@ function TableEditorModal({ doc, myPermission, owner, onClose, onSaved, notify }
   const typeState = dataTypes.length > 0 && dataTypes.every((t) => t === dataTypes[0]) ? dataTypes[0] : null;
   const selColors = infos.map((s) => resolveColor(cellColors.get(s.key)));
   const currentColor = selColors.length > 0 && selColors.every((c) => c === selColors[0]) && selColors[0] !== 'transparent' ? selColors[0] : null;
+
+  const fsList = infos.map((s) => cellStyles.get(s.key)?.fs ?? DEFAULT_FONT);
+  const fontState = fsList.length > 0 && fsList.every((n) => n === fsList[0]) ? fsList[0] : null;
+  const mergeActive = !!selection && merges.some((m) => m.r1 <= selection.r2 && m.r2 >= selection.r1 && m.c1 <= selection.c2 && m.c2 >= selection.c1);
 
   // ---- structure edits ----
   const setCell = (rowId: string, colId: string, value: string) => {
@@ -1154,17 +1626,49 @@ function TableEditorModal({ doc, myPermission, owner, onClose, onSaved, notify }
   const deleteSelectedRows = () => {
     if (!selection || selection.r2 < 0) { notify('Selecciona primero una celda de la fila que quieres borrar.'); return; }
     const from = Math.max(selection.r1, 0);
-    const ids = new Set(rows.slice(from, selection.r2 + 1).map((r) => r.id));
+    const to = selection.r2;
+    const ids = new Set(rows.slice(from, to + 1).map((r) => r.id));
     pushUndo();
+    // A merged cell that loses some of its rows gets shorter; one whose top row is deleted disappears with it.
+    setCellStyles((prev) => {
+      const next = new Map(prev);
+      merges.forEach((m) => {
+        if (m.r1 >= from && m.r1 <= to) return;
+        const removed = Math.max(0, Math.min(m.r2, to) - Math.max(m.r1, from) + 1);
+        if (removed === 0) return;
+        const key = mergeKey(m);
+        const cur = { ...(next.get(key) ?? {}) };
+        const newRs = m.r2 - m.r1 + 1 - removed;
+        if (newRs > 1) cur.rs = newRs; else delete cur.rs;
+        if (Object.keys(cur).length > 0) next.set(key, cur); else next.delete(key);
+      });
+      return next;
+    });
     setRows((prev) => prev.filter((r) => !ids.has(r.id)));
     setSelection(null);
     setAnchor(null);
   };
   const deleteSelectedColumns = () => {
     if (!selection) { notify('Selecciona primero una celda de la columna que quieres borrar.'); return; }
-    const ids = new Set(columns.slice(selection.c1, selection.c2 + 1).map((c) => c.id));
+    const from = selection.c1;
+    const to = selection.c2;
+    const ids = new Set(columns.slice(from, to + 1).map((c) => c.id));
     if (ids.size >= columns.length) { notify('La tabla necesita al menos una columna.'); return; }
     pushUndo();
+    setCellStyles((prev) => {
+      const next = new Map(prev);
+      merges.forEach((m) => {
+        if (m.c1 >= from && m.c1 <= to) return;
+        const removed = Math.max(0, Math.min(m.c2, to) - Math.max(m.c1, from) + 1);
+        if (removed === 0) return;
+        const key = mergeKey(m);
+        const cur = { ...(next.get(key) ?? {}) };
+        const newCs = m.c2 - m.c1 + 1 - removed;
+        if (newCs > 1) cur.cs = newCs; else delete cur.cs;
+        if (Object.keys(cur).length > 0) next.set(key, cur); else next.delete(key);
+      });
+      return next;
+    });
     setColumns((prev) => prev.filter((c) => !ids.has(c.id)));
     setSelection(null);
     setAnchor(null);
@@ -1174,7 +1678,8 @@ function TableEditorModal({ doc, myPermission, owner, onClose, onSaved, notify }
     const upper = (key: string, v: string) => (cellStyles.get(key)?.up ? v.toUpperCase() : v);
     const header = columns.map((c) => upper(headerKey(c.id), c.name)).join('\t');
     const body = rows
-      .map((row) => columns.map((col) => {
+      .map((row, ri) => columns.map((col, ci) => {
+        if (isCovered(ri, ci)) return '';
         const key = `${row.id}:${col.id}`;
         return upper(key, cells.get(key) ?? '');
       }).join('\t'))
@@ -1332,72 +1837,99 @@ function TableEditorModal({ doc, myPermission, owner, onClose, onSaved, notify }
   // After adding a row or column, scroll the table so the new one is visible.
   const scrollBoxRef = useRef<HTMLDivElement>(null);
   const pendingScroll = useRef<'row' | 'col' | null>(null);
+  const pendingFocus = useRef<{ r: number; c: number } | null>(null);
   useEffect(() => {
     const el = scrollBoxRef.current;
     const what = pendingScroll.current;
-    if (!el || !what) return;
-    if (what === 'row') el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-    else el.scrollTo({ left: el.scrollWidth, behavior: 'smooth' });
-    pendingScroll.current = null;
+    if (el && what) {
+      if (what === 'row') el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+      else el.scrollTo({ left: el.scrollWidth, behavior: 'smooth' });
+      pendingScroll.current = null;
+    }
+    if (pendingFocus.current) {
+      const { r, c } = pendingFocus.current;
+      pendingFocus.current = null;
+      focusCell(r, c);
+    }
   }, [rows.length, columns.length]);
 
+  const toolbarEl = canEdit ? (
+    <FormatToolbar
+      state={{ b: flagOn('b'), i: flagOn('i'), u: flagOn('u'), up: flagOn('up'), a: alignState }}
+      disabled={infos.length === 0}
+      onBold={() => toggleFlag('b')}
+      onItalic={() => toggleFlag('i')}
+      onUnderline={() => toggleFlag('u')}
+      onAlign={setAlign}
+      onUpper={() => toggleFlag('up')}
+      onColor={applyColor}
+      currentColor={currentColor}
+      typeValue={typeState}
+      onType={applyType}
+      fontSize={fontState}
+      onFontSize={applyFontSize}
+      onMerge={toggleMerge}
+      mergeActive={mergeActive}
+      onBorder={applyBorder}
+      multiSelect={multi}
+      onToggleMulti={() => { setMulti((v) => !v); setMultiPhase('first'); }}
+    />
+  ) : null;
+
+  const moreItem = 'w-full text-left px-3 h-12 rounded-lg hover:bg-ink-50 flex items-center gap-3 text-sm text-ink-800 disabled:opacity-40 disabled:pointer-events-none';
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center sm:px-4">
       <div className="absolute inset-0 bg-ink-900/50" onClick={onClose} />
-      <div className="relative bg-white rounded-xl shadow-xl w-full max-w-6xl max-h-[94vh] flex flex-col overflow-hidden">
-        {/* Top bar (fixed): title, formatting tools and actions stay in view while the table scrolls */}
-        <div className="shrink-0 px-6 pt-5 pb-3 border-b border-ink-100">
-          <div className="flex items-center gap-2 flex-wrap">
+      {/* On a phone the editor is the whole screen; on a computer it is the usual centered window. */}
+      <div className="relative bg-white shadow-xl w-full max-w-6xl h-[100dvh] sm:h-auto sm:max-h-[94vh] rounded-none sm:rounded-xl flex flex-col overflow-hidden">
+        {/* Top bar (fixed): on a phone only the title, undo, "more" and close; the formatting tools sit in one row that slides sideways */}
+        <div className="shrink-0 px-3 sm:px-6 pt-2 sm:pt-5 pb-2 sm:pb-3 border-b border-ink-100">
+          <div className="flex items-center gap-1 sm:gap-2 sm:flex-wrap">
             <input
-              className="text-lg font-bold text-ink-900 border-none focus:outline-none flex-1 min-w-[160px]"
+              className="text-base sm:text-lg font-bold text-ink-900 border-none focus:outline-none flex-1 min-w-0 sm:min-w-[160px]"
               value={title}
               onChange={(e) => { setTitle(e.target.value); setDirty(true); }}
               disabled={!canEdit}
             />
-            {canEdit && (
-              <FormatToolbar
-                state={{ b: flagOn('b'), i: flagOn('i'), u: flagOn('u'), up: flagOn('up'), a: alignState }}
-                disabled={infos.length === 0}
-                onBold={() => toggleFlag('b')}
-                onItalic={() => toggleFlag('i')}
-                onUnderline={() => toggleFlag('u')}
-                onAlign={setAlign}
-                onUpper={() => toggleFlag('up')}
-                onColor={applyColor}
-                currentColor={currentColor}
-                typeValue={typeState}
-                onType={applyType}
-              />
-            )}
-            <div className="flex items-center gap-1 shrink-0">
+            {!isMobile && toolbarEl}
+            <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
               {canEdit && (
-                <>
-                  <button onClick={undo} disabled={!undoSnap} className={iconBtn} title="Deshacer el último cambio"><Undo2 size={16} /></button>
-                  <button
-                    onClick={restoreBackup}
-                    disabled={!backupInfo}
-                    className={iconBtn}
-                    title={backupInfo ? `Cargar la versión anterior (guardada el ${new Date(backupInfo.saved_at).toLocaleString('es-PE')})` : 'Aún no hay una versión anterior guardada'}
-                  >
-                    <RotateCcw size={16} />
-                  </button>
-                </>
+                <button onClick={undo} disabled={!undoSnap} className={iconBtn} title="Deshacer el último cambio"><Undo2 size={17} /></button>
               )}
-              <button onClick={handleCopy} className={iconBtn} title="Copiar tabla"><ClipboardCopy size={16} /></button>
-              <button onClick={() => setShareOpen(true)} className={iconBtn} title="Compartir"><Share2 size={16} /></button>
-              <button onClick={onClose} className={iconBtn}><X size={16} /></button>
+              {canEdit && (
+                <button
+                  onClick={restoreBackup}
+                  disabled={!backupInfo}
+                  className={cn(iconBtn, 'hidden sm:flex')}
+                  title={backupInfo ? `Cargar la versión anterior (guardada el ${new Date(backupInfo.saved_at).toLocaleString('es-PE')})` : 'Aún no hay una versión anterior guardada'}
+                >
+                  <RotateCcw size={16} />
+                </button>
+              )}
+              <button onClick={handleCopy} className={cn(iconBtn, 'hidden sm:flex')} title="Copiar tabla"><ClipboardCopy size={16} /></button>
+              <button onClick={() => setShareOpen(true)} className={cn(iconBtn, 'hidden sm:flex')} title="Compartir"><Share2 size={16} /></button>
+              <button onClick={() => setMoreOpen(true)} className={cn(iconBtn, 'sm:hidden')} title="Más opciones"><DotsIcon /></button>
+              <button onClick={onClose} className={iconBtn} title="Cerrar"><X size={18} /></button>
             </div>
           </div>
-          <div className="-mb-2 mt-1"><DocInfoLine doc={doc} owner={owner} /></div>
+          {isMobile && toolbarEl && <div className="mt-2">{toolbarEl}</div>}
+          {multi && (
+            <div className="mt-2 rounded-md bg-primary-50 text-primary-800 text-xs px-3 py-1.5 flex items-center justify-between gap-2">
+              <span>{multiPhase === 'first' ? 'Toca la primera celda del rango' : 'Ahora toca la última celda'}</span>
+              <button type="button" className="font-semibold underline" onClick={() => { setMulti(false); setMultiPhase('first'); }}>Listo</button>
+            </div>
+          )}
+          {!isMobile && <div className="-mb-2 mt-1"><DocInfoLine doc={doc} owner={owner} /></div>}
         </div>
 
-        {/* Middle: only the table scrolls. Column letters, titles and row numbers stay pinned. */}
-        <div className="flex-1 min-h-0 flex flex-col px-6 py-3">
+        {/* Middle: only the table scrolls. On a phone it uses the whole width and every cell is bigger to touch. */}
+        <div className="flex-1 min-h-0 flex flex-col px-0 sm:px-6 py-0 sm:py-3">
           {loading ? (
             <div className="py-8 text-center text-sm text-ink-500">Cargando…</div>
           ) : (
             <>
-              <div ref={scrollBoxRef} className="flex-1 min-h-0 overflow-auto border border-ink-300 rounded-lg">
+              <div ref={scrollBoxRef} className="flex-1 min-h-0 overflow-auto border-y sm:border border-ink-300 sm:rounded-lg">
                 <table className="w-full border-collapse text-sm">
                   <thead>
                     <tr>
@@ -1422,19 +1954,26 @@ function TableEditorModal({ doc, myPermission, owner, onClose, onSaved, notify }
                         T
                       </th>
                       {columns.map((col, ci) => {
+                        if (isCovered(-1, ci)) return null; // hidden under a merged title
                         const hk = headerKey(col.id);
+                        const hcs = spanOf(-1, ci).cs;
+                        const selectedHeader = !!selection && selection.r1 <= -1 && selection.r2 >= -1 && ci <= selection.c2 && ci + hcs - 1 >= selection.c1;
                         const style = cellStyles.get(hk) ?? {};
                         const bg = resolveColor(cellColors.get(hk));
                         return (
                           <th
                             key={col.id}
+                            colSpan={hcs > 1 ? hcs : undefined}
                             className="sticky top-[23px] z-20 bg-ink-50 border border-ink-200 p-0 shadow-[inset_0_-1px_0_#d1d5db]"
-                            style={bg !== 'transparent' ? { backgroundColor: bg } : undefined}
+                            style={{ ...(bg !== 'transparent' ? { backgroundColor: bg } : null), ...borderStyle(style.bd) }}
                             onMouseDown={(e) => handleCellMouseDown(e, -1, ci)}
                           >
                             <input
-                              className="w-full h-9 min-w-[120px] px-2 bg-transparent outline-none text-xs text-ink-800"
+                              data-cell={`-1:${ci}`}
+                              className="w-full min-w-[140px] sm:min-w-[120px] px-2 bg-transparent outline-none text-xs text-ink-800"
                               style={{
+                                height: Math.max(isMobile ? 44 : 36, Math.ceil((style.fs ?? DEFAULT_FONT) * 1.9)),
+                                fontSize: style.fs ?? (isMobile ? 14 : undefined),
                                 textAlign: style.a ?? 'left',
                                 fontWeight: isFlagOn(hk, 'b') ? 700 : 400,
                                 fontStyle: style.i ? 'italic' : 'normal',
@@ -1445,9 +1984,10 @@ function TableEditorModal({ doc, myPermission, owner, onClose, onSaved, notify }
                               value={col.name}
                               onChange={(e) => renameColumn(col.id, e.target.value)}
                               onFocus={() => handleCellFocus(-1, ci)}
-                              readOnly={!canEdit}
+                              onKeyDown={(e) => onCellKeyDown(e, -1, ci)}
+                              readOnly={!canEdit || multi}
                             />
-                            {isSelected(-1, ci) && selectionOverlay}
+                            {selectedHeader && selectionOverlay}
                           </th>
                         );
                       })}
@@ -1455,7 +1995,7 @@ function TableEditorModal({ doc, myPermission, owner, onClose, onSaved, notify }
                   </thead>
                   <tbody>
                     {rows.map((row, ri) => (
-                      <tr key={row.id}>
+                      <tr key={row.id} style={{ height: rowMinHeight(ri) }}>
                         <td
                           className={cn('sticky left-0 z-10 bg-ink-100 border border-ink-200 text-center text-[11px] font-semibold text-ink-500 select-none shadow-[inset_-1px_0_0_#d1d5db]', canEdit && 'cursor-pointer hover:bg-ink-200/60')}
                           onClick={() => selectRow(ri)}
@@ -1463,6 +2003,8 @@ function TableEditorModal({ doc, myPermission, owner, onClose, onSaved, notify }
                           {ri + 1}
                         </td>
                         {columns.map((col, ci) => {
+                          if (isCovered(ri, ci)) return null; // hidden under a merged cell
+                          const { rs, cs } = spanOf(ri, ci);
                           const key = `${row.id}:${col.id}`;
                           const value = cells.get(key) ?? '';
                           const style = cellStyles.get(key) ?? {};
@@ -1471,23 +2013,27 @@ function TableEditorModal({ doc, myPermission, owner, onClose, onSaved, notify }
                           const align = style.a ?? (type === 'number' ? 'right' : 'left');
                           const textStyle = {
                             textAlign: align,
+                            fontSize: style.fs ?? (isMobile ? 14 : undefined),
                             fontWeight: style.b ? 700 : 400,
                             fontStyle: style.i ? 'italic' : 'normal',
                             textDecoration: style.u ? 'underline' : 'none',
                             textTransform: style.up ? 'uppercase' : 'none',
                             color: contrastText(bg),
                           } as const;
-                          const common = 'w-full h-9 min-w-[120px] px-2 bg-transparent outline-none text-xs text-ink-900';
+                          const selectedHere = !!selection && ri <= selection.r2 && ri + rs - 1 >= selection.r1 && ci <= selection.c2 && ci + cs - 1 >= selection.c1;
                           return (
                             <td
                               key={col.id}
+                              rowSpan={rs > 1 ? rs : undefined}
+                              colSpan={cs > 1 ? cs : undefined}
                               className="border border-ink-200 p-0 relative"
-                              style={{ backgroundColor: bg }}
+                              style={{ backgroundColor: bg, ...borderStyle(style.bd) }}
                               onMouseDown={(e) => handleCellMouseDown(e, ri, ci)}
                             >
                               {type === 'status' ? (
                                 <select
-                                  className={common}
+                                  data-cell={`${ri}:${ci}`}
+                                  className="absolute inset-0 w-full h-full px-1 bg-transparent outline-none text-xs text-ink-900"
                                   style={textStyle}
                                   value={value}
                                   onChange={(e) => setCell(row.id, col.id, e.target.value)}
@@ -1499,16 +2045,19 @@ function TableEditorModal({ doc, myPermission, owner, onClose, onSaved, notify }
                                 </select>
                               ) : (
                                 <input
+                                  data-cell={`${ri}:${ci}`}
                                   type={type === 'number' ? 'number' : type === 'date' ? 'date' : 'text'}
-                                  className={cn(common, '[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none')}
+                                  className={cn('absolute inset-0 w-full h-full px-2 bg-transparent outline-none text-xs text-ink-900', '[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none')}
                                   style={textStyle}
                                   value={value}
                                   onChange={(e) => setCell(row.id, col.id, e.target.value)}
                                   onFocus={() => handleCellFocus(ri, ci)}
-                                  readOnly={!canEdit}
+                                  onKeyDown={(e) => onCellKeyDown(e, ri, ci)}
+                                  inputMode={multi ? 'none' : undefined}
+                                  readOnly={!canEdit || multi}
                                 />
                               )}
-                              {isSelected(ri, ci) && selectionOverlay}
+                              {selectedHere && selectionOverlay}
                             </td>
                           );
                         })}
@@ -1517,10 +2066,10 @@ function TableEditorModal({ doc, myPermission, owner, onClose, onSaved, notify }
                   </tbody>
                 </table>
               </div>
-              <div className="shrink-0 flex items-center justify-between gap-3 mt-2">
+              <div className="hidden sm:flex shrink-0 items-center justify-between gap-3 mt-2">
                 <p className="text-[11px] text-ink-400">
                   {canEdit
-                    ? 'Clic en una celda para darle formato o cambiar su tipo · Shift+clic selecciona varias · el número de fila, la letra de columna o la «T» las seleccionan completas · los cambios se aplican al pulsar Guardar.'
+                    ? 'Clic en una celda para darle formato · Enter baja a la celda de abajo (Mayús+Enter, sube) · Shift+clic selecciona varias (o usa «Varias») · el número de fila, la letra de columna o la «T» las seleccionan completas · los cambios se aplican al pulsar Guardar.'
                     : 'Solo puedes ver esta tabla — no tienes permiso de edición.'}
                 </p>
                 <span className="text-[11px] text-ink-400 shrink-0">{rows.length} filas · {columns.length} columnas</span>
@@ -1529,40 +2078,63 @@ function TableEditorModal({ doc, myPermission, owner, onClose, onSaved, notify }
           )}
         </div>
 
-        {/* Bottom bar (fixed): add / delete and save are always within reach */}
-        <div className="shrink-0 px-6 py-3 border-t border-ink-100 bg-white">
+        {/* Bottom bar (fixed): add / delete and save, compact on a phone */}
+        <div className="shrink-0 px-3 sm:px-6 pt-2 sm:pt-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:pb-3 border-t border-ink-100 bg-white">
           {canEdit && !loading && (
-            <div className="flex items-center gap-2 mb-3 flex-wrap">
-              <button className="btn-secondary h-8 text-xs" onClick={addColumn}><Plus size={13} /> Columna</button>
-              <button className="btn-secondary h-8 text-xs" onClick={addRow}><Plus size={13} /> Fila</button>
-              <div className="ml-auto flex items-center gap-2">
+            <div className="grid grid-cols-4 gap-2 mb-2 sm:mb-3 sm:flex sm:flex-wrap sm:items-center">
+              <button className="btn-secondary h-10 sm:h-8 text-xs px-2" onClick={addColumn}>
+                <Plus size={14} /> <span className="sm:hidden">Col.</span><span className="hidden sm:inline">Columna</span>
+              </button>
+              <button className="btn-secondary h-10 sm:h-8 text-xs px-2" onClick={addRow}>
+                <Plus size={14} /> Fila
+              </button>
+              <div className="contents sm:flex sm:ml-auto sm:items-center sm:gap-2">
                 <button
-                  className="h-8 px-3 rounded-lg text-xs font-medium text-red-600 border border-red-200 hover:bg-red-50 flex items-center gap-1.5 disabled:opacity-40 disabled:pointer-events-none"
+                  className="h-10 sm:h-8 px-2 sm:px-3 rounded-lg text-xs font-medium text-red-600 border border-red-200 hover:bg-red-50 flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:pointer-events-none"
                   onClick={deleteSelectedColumns}
                   disabled={!selection}
                   title={selection ? 'Borrar la(s) columna(s) seleccionada(s)' : 'Selecciona primero una celda de la columna'}
                 >
-                  <Trash2 size={13} /> Borrar columna
+                  <Trash2 size={14} /> <span className="sm:hidden">Col.</span><span className="hidden sm:inline">Borrar columna</span>
                 </button>
                 <button
-                  className="h-8 px-3 rounded-lg text-xs font-medium text-red-600 border border-red-200 hover:bg-red-50 flex items-center gap-1.5 disabled:opacity-40 disabled:pointer-events-none"
+                  className="h-10 sm:h-8 px-2 sm:px-3 rounded-lg text-xs font-medium text-red-600 border border-red-200 hover:bg-red-50 flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:pointer-events-none"
                   onClick={deleteSelectedRows}
                   disabled={!selection || selection.r2 < 0}
                   title={selection ? 'Borrar la(s) fila(s) seleccionada(s)' : 'Selecciona primero una celda de la fila'}
                 >
-                  <Trash2 size={13} /> Borrar fila
+                  <Trash2 size={14} /> <span className="sm:hidden">Fila</span><span className="hidden sm:inline">Borrar fila</span>
                 </button>
               </div>
             </div>
           )}
           <div className="flex gap-2">
-            <button className="btn-secondary flex-1" onClick={onClose}>{canEdit ? 'Cancelar' : 'Cerrar'}</button>
-            {canEdit && <button className="btn-primary flex-1" onClick={save} disabled={saving}>{saving ? 'Guardando…' : 'Guardar'}</button>}
+            <button className="btn-secondary flex-1 h-11 sm:h-auto" onClick={onClose}>{canEdit ? 'Cancelar' : 'Cerrar'}</button>
+            {canEdit && <button className="btn-primary flex-1 h-11 sm:h-auto" onClick={save} disabled={saving}>{saving ? 'Guardando…' : 'Guardar'}</button>}
           </div>
-          <ActivityPanel docId={doc.id} />
+          <div className="hidden sm:block"><ActivityPanel docId={doc.id} /></div>
         </div>
       </div>
 
+      {moreOpen && (
+        <ToolbarPanel anchor={null} title="Más opciones" onClose={() => setMoreOpen(false)}>
+          <div className="space-y-1 pb-1">
+            {canEdit && (
+              <button className={moreItem} disabled={!backupInfo} onClick={() => { setMoreOpen(false); restoreBackup(); }}>
+                <RotateCcw size={18} /> Cargar la versión anterior
+              </button>
+            )}
+            <button className={moreItem} onClick={() => { setMoreOpen(false); handleCopy(); }}><ClipboardCopy size={18} /> Copiar tabla</button>
+            <button className={moreItem} onClick={() => { setMoreOpen(false); setShareOpen(true); }}><Share2 size={18} /> Compartir</button>
+            <button className={moreItem} onClick={() => { setMoreOpen(false); setActivityOpen(true); }}><History size={18} /> Ver actividad</button>
+          </div>
+        </ToolbarPanel>
+      )}
+      {activityOpen && (
+        <ToolbarPanel anchor={null} title="Actividad" onClose={() => setActivityOpen(false)}>
+          <ActivityPanel docId={doc.id} startOpen />
+        </ToolbarPanel>
+      )}
       {shareOpen && <ShareModal docId={doc.id} onClose={() => setShareOpen(false)} />}
     </div>
   );

@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/lib/auth';
 import { logActivity } from '@/lib/activityLog';
-import { previewUrl, openUrl, thumbnailUrl } from '@/lib/drive';
+import { previewUrl, openUrl, thumbnailUrl, directVideoUrl, type ParsedDrive } from '@/lib/drive';
 import { youtubeEmbedUrl, youtubeWatchUrl } from '@/lib/youtube';
 import { resolveMedia, type Media } from '@/lib/media';
 import {
@@ -20,6 +20,60 @@ const VIEWER_CSS = `@media print { .training-protect { display: none !important;
 // The viewer. Video / guide in Drive's embedded player, image shown directly (falls back to the player).
 // allowExternal = true is only for the administrator's preview; technicians never get a link out.
 // ---------------------------------------------------------------------------
+// On phones Drive's player draws its controls very large and they cannot be resized from outside the player.
+// Trick: the player is drawn in a box 1/SCALE times bigger and that box is shrunk back, so the video looks the same
+// size but every control comes out SCALE times smaller. 0.6 = controls about 40% smaller. Lower = smaller controls
+// (0.5), higher = larger (0.7). It only applies to videos on touch devices.
+const DRIVE_TOUCH_SCALE = 0.6;
+
+// ---------------------------------------------------------------------------
+// Selecom's own video player, used on phones and tablets. Drive's touch player darkens the whole video behind
+// its controls and, in fullscreen, crops them; the browser's native controls only cover the bottom strip.
+// If the file does not start loading, the viewer hands over to Drive's own player (see onFail).
+// ---------------------------------------------------------------------------
+function DriveVideoPlayer({
+  drive, title, onFail, onRatio,
+}: {
+  drive: ParsedDrive;
+  title: string;
+  onFail: () => void;
+  onRatio: (ratio: number) => void;
+}) {
+  const started = useRef(false);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      if (started.current) return;
+      console.info('[Capacitación] El reproductor propio no pudo cargar el video a tiempo; se usa el de Drive.');
+      onFail();
+    }, 12000);
+    return () => window.clearTimeout(t);
+  }, []);
+
+  return (
+    <video
+      className="w-full h-full object-contain bg-black"
+      src={directVideoUrl(drive)}
+      poster={thumbnailUrl(drive, 960)}
+      title={title}
+      controls
+      playsInline
+      preload="metadata"
+      controlsList="nodownload"
+      disablePictureInPicture
+      onLoadedMetadata={(e) => {
+        started.current = true;
+        const v = e.currentTarget;
+        if (v.videoWidth && v.videoHeight) onRatio(v.videoWidth / v.videoHeight);
+      }}
+      onError={(e) => {
+        console.info('[Capacitación] El reproductor propio no pudo reproducir el video (código', e.currentTarget.error?.code, '); se usa el de Drive.');
+        onFail();
+      }}
+    />
+  );
+}
+
 export function TrainingViewer({
   media, type, title, allowExternal = false, onRequestAccess,
 }: {
@@ -32,6 +86,9 @@ export function TrainingViewer({
   const [imgFailed, setImgFailed] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [ytError, setYtError] = useState<number | null>(null);
+  const [touch] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches);
+  const [playerFailed, setPlayerFailed] = useState(false);
+  const [ratio, setRatio] = useState<number | null>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const ytRef = useRef<HTMLIFrameElement>(null);
 
@@ -39,6 +96,9 @@ export function TrainingViewer({
   const yt = media.source === 'YOUTUBE' ? media.youtube : null;
   const showImage = type === 'IMAGE' && !!drive && drive.kind === 'file' && !imgFailed;
   const videoShaped = !!yt || type === 'VIDEO';
+  // Phones and tablets play Drive videos with Selecom's own player; computers keep Drive's player (it looks right there).
+  const ownPlayer = !!drive && drive.kind === 'file' && type === 'VIDEO' && touch && !playerFailed;
+  const scaledDrive = touch && type === 'VIDEO'; // Drive's player on a phone (the fallback of the own player)
   const ytKey = yt ? `${yt.kind}:${yt.id}` : '';
 
   // YouTube tells the page when it refuses to play a video (embedding blocked, private, removed...).
@@ -122,13 +182,16 @@ export function TrainingViewer({
             ? 'fixed inset-0 z-[90] bg-black flex items-center justify-center'
             : cn(
                 'relative rounded-none sm:rounded-lg border-y sm:border border-ink-200 bg-ink-100',
-                showImage ? 'flex items-center justify-center' : videoShaped ? 'aspect-video' : 'h-[calc(100dvh-9rem)] min-h-[55vh] sm:h-[70vh]',
+                ownPlayer ? '' : showImage ? 'flex items-center justify-center' : videoShaped ? 'aspect-video' : 'h-[calc(100dvh-9rem)] min-h-[55vh] sm:h-[70vh]',
               ),
         )}
+        style={ownPlayer && !expanded ? { aspectRatio: ratio ?? 16 / 9, maxHeight: 'calc(100dvh - 8rem)', backgroundColor: '#000' } : undefined}
         onContextMenu={(e) => e.preventDefault()}
         onDragStart={(e) => e.preventDefault()}
       >
-        {showImage && drive ? (
+        {ownPlayer && drive ? (
+          <DriveVideoPlayer drive={drive} title={title} onFail={() => setPlayerFailed(true)} onRatio={setRatio} />
+        ) : showImage && drive ? (
           <img
             src={thumbnailUrl(drive, 1600)}
             alt={title}
@@ -143,7 +206,8 @@ export function TrainingViewer({
               <iframe
                 src={previewUrl(drive)}
                 title={title}
-                className="w-full h-full"
+                className={scaledDrive ? 'absolute top-0 left-0 border-0' : 'w-full h-full'}
+                style={scaledDrive ? { width: `${100 / DRIVE_TOUCH_SCALE}%`, height: `${100 / DRIVE_TOUCH_SCALE}%`, transform: `scale(${DRIVE_TOUCH_SCALE})`, transformOrigin: 'top left' } : undefined}
                 allow="autoplay"
                 sandbox="allow-scripts allow-same-origin"
               />
@@ -171,7 +235,7 @@ export function TrainingViewer({
 
             {/* Shield over the corner where the embedded player puts its own "open elsewhere" buttons. */}
             {!(yt && ytError !== null) && (
-              <div className={cn('absolute top-0 right-0 z-20', yt ? 'h-12 w-28' : cn('h-14', type === 'GUIDE' ? 'w-56' : 'w-16'))} />
+              <div className={cn('absolute top-0 right-0 z-20', yt ? 'h-12 w-28' : scaledDrive ? 'h-9 w-10' : cn('h-14', type === 'GUIDE' ? 'w-56' : 'w-16'))} />
             )}
           </div>
         )}
@@ -206,9 +270,11 @@ export function TrainingViewer({
               <ExternalLink size={13} /> {drive ? 'Abrir en Drive (solo admin)' : 'Abrir en YouTube (solo admin)'}
             </a>
           )}
-          <button type="button" onClick={expand} className="btn-secondary h-8 text-xs shrink-0">
-            <Maximize2 size={13} /> Ampliar
-          </button>
+          {!ownPlayer && (
+            <button type="button" onClick={expand} className="btn-secondary h-8 text-xs shrink-0">
+              <Maximize2 size={13} /> Ampliar
+            </button>
+          )}
         </div>
       </div>
 
