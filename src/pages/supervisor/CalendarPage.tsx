@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight, Plus, Filter, Lock } from 'lucide-react';
 import { PageHeader } from '@/components/PageHeader';
 import { Card, Badge, Avatar } from '@/components/ui';
@@ -17,6 +17,12 @@ const ROLE_BREADCRUMB: Record<string, string> = {
   coordinador: 'Coordinador',
 };
 
+// Local calendar date as "YYYY-MM-DD". toISOString() converts to UTC, which in Lima is already "tomorrow" after 7 pm,
+// and that moved every order one column to the side in the evening.
+const pad2 = (n: number) => String(n).padStart(2, '0');
+const toLocalIso = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const parseLocalIso = (iso: string) => { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d); };
+
 function getWeekDays(offset: number) {
   const now = new Date();
   const day = now.getDay(); // 0=Sun..6=Sat
@@ -30,15 +36,15 @@ function getWeekDays(offset: number) {
     days.push({
       label: d.toLocaleDateString('en-US', { weekday: 'short' }),
       dateLabel: d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-      iso: d.toISOString().slice(0, 10),
+      iso: toLocalIso(d),
     });
   }
   return days;
 }
 
 function weekRangeLabel(days: { iso: string }[]) {
-  const first = new Date(days[0].iso);
-  const last = new Date(days[days.length - 1].iso);
+  const first = parseLocalIso(days[0].iso);
+  const last = parseLocalIso(days[days.length - 1].iso);
   const fmt = (d: Date) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
   return `${first.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} – ${fmt(last)}`;
 }
@@ -46,7 +52,7 @@ function weekRangeLabel(days: { iso: string }[]) {
 function useSelectedDay(weekOffset: number, days: { iso: string }[]) {
   const [selectedDayIdx, setSelectedDayIdx] = useState(0);
   useEffect(() => {
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = toLocalIso(new Date());
     const idx = days.findIndex((d) => d.iso === todayIso);
     setSelectedDayIdx(idx >= 0 ? idx : 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -62,7 +68,7 @@ function DayChips({
   setSelectedDayIdx: (i: number) => void;
   ordersByDay: (iso: string) => any[];
 }) {
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = toLocalIso(new Date());
   return (
     <div className="flex md:hidden gap-1.5 mb-4">
       {days.map((d, i) => {
@@ -118,6 +124,75 @@ function AgendaList({ orders, onSelect, techMap }: { orders: any[]; onSelect: (w
         );
       })}
     </div>
+  );
+}
+
+type DayInfo = { label: string; dateLabel: string; iso: string };
+type CardCtx = { compact: boolean; mini: boolean };
+
+// Week grid shared by both calendars. The day headings and the day columns live in ONE scroll area and use ONE column
+// template, so a heading can never drift away from its column. The columns shrink with the width that is really
+// available (the grid is measured, because the side menu may be open or closed) and the cards switch to a more compact
+// layout when the columns get narrow.
+function WeekGrid({ days, renderDay }: { days: DayInfo[]; renderDay: (d: DayInfo, ctx: CardCtx) => ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(1100);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => setWidth(el.clientWidth);
+    measure();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const colWidth = (width - 56) / 7;
+  const ctx: CardCtx = { compact: colWidth < 130, mini: colWidth < 96 };
+  const template = `${ctx.compact ? 44 : 56}px repeat(7, minmax(0, 1fr))`;
+
+  return (
+    <Card pad={false} className="overflow-hidden hidden md:block">
+      <div className="overflow-x-auto">
+        <div ref={ref} className="min-w-[560px]">
+          <div className="grid border-b border-ink-100 bg-ink-50/40" style={{ gridTemplateColumns: template }}>
+            <div className="border-r border-ink-100" />
+            {days.map((d) => (
+              <div key={d.iso} className={cn('min-w-0 text-center border-r border-ink-100 last:border-r-0', ctx.compact ? 'px-1 py-2' : 'px-4 py-3')}>
+                <div className="text-xs font-medium text-ink-500">{d.label}</div>
+                <div className={cn('font-bold text-ink-900 truncate', ctx.compact ? 'text-xs' : 'text-sm')}>{d.dateLabel}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="grid" style={{ gridTemplateColumns: template }}>
+            <div className="border-r border-ink-100 relative" style={{ height: hourHeight * HOURS.length }}>
+              {HOURS.map((h) => (
+                <div key={h} className="border-b border-ink-50 flex items-start justify-end pr-1.5 pt-0.5" style={{ height: hourHeight }}>
+                  <span className="text-[10px] text-ink-400">{h}:00</span>
+                </div>
+              ))}
+            </div>
+
+            {days.map((d) => (
+              <div key={d.iso} className="min-w-0 border-r border-ink-100 last:border-r-0 relative">
+                <div className="relative" style={{ height: hourHeight * HOURS.length }}>
+                  {HOURS.map((h) => (
+                    <div key={h} className="border-b border-ink-50" style={{ height: hourHeight }} />
+                  ))}
+                  {renderDay(d, ctx)}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </Card>
   );
 }
 
@@ -198,63 +273,33 @@ function MyCalendar({ onSelect }: { onSelect: (w: any) => void }) {
             <AgendaList orders={orders.filter((w) => w.scheduled_date === days[selectedDayIdx].iso)} onSelect={onSelect} />
           </div>
 
-          <Card pad={false} className="overflow-hidden hidden md:block">
-            <div className="grid border-b border-ink-100 bg-ink-50/40" style={{ gridTemplateColumns: '56px repeat(7, 1fr)' }}>
-              <div className="border-r border-ink-100" />
-              {days.map((d) => (
-                <div key={d.iso} className="px-4 py-3 text-center border-r border-ink-100 last:border-r-0">
-                  <div className="text-xs font-medium text-ink-500">{d.label}</div>
-                  <div className="text-sm font-bold text-ink-900">{d.dateLabel}</div>
-                </div>
-              ))}
-            </div>
-
-            <div className="overflow-x-auto">
-              <div className="min-w-[980px] grid" style={{ gridTemplateColumns: '56px repeat(7, 1fr)' }}>
-                <div className="border-r border-ink-100 relative" style={{ height: hourHeight * HOURS.length }}>
-                  {HOURS.map((h) => (
-                    <div key={h} className="border-b border-ink-50 flex items-start justify-end pr-1.5 pt-0.5" style={{ height: hourHeight }}>
-                      <span className="text-[10px] text-ink-400">{h}:00</span>
+          <WeekGrid
+            days={days}
+            renderDay={(d, { compact, mini }) =>
+              orders.filter((w) => w.scheduled_date === d.iso).map((w) => {
+                const hourIdx = HOURS.indexOf((w.scheduled_time ?? '09:00').split(':')[0]);
+                if (hourIdx < 0) return null;
+                const top = hourIdx * hourHeight;
+                const height = (w.duration_hrs ?? 1) * hourHeight - 4;
+                return (
+                  <button
+                    key={w.id}
+                    onClick={() => onSelect(w)}
+                    title={`${w.scheduled_time} · ${w.client} · ${w.service_type}`}
+                    className={cn('absolute rounded-md text-left text-white text-xs shadow-sm hover:shadow-md hover:opacity-90 transition overflow-hidden cursor-pointer', mini ? 'left-0.5 right-0.5 px-1 py-0.5' : 'left-1 right-1 px-2 py-1', serviceBg(w.service_type))}
+                    style={{ top: top + 2, height: Math.max(height, 32) }}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-semibold text-[10px]">{w.scheduled_time}</span>
+                      {!compact && <Badge className={cn('text-[9px] py-0 px-1', priorityColor(w.priority))}>{w.priority}</Badge>}
                     </div>
-                  ))}
-                </div>
-
-                {days.map((d) => {
-                  const dayOrders = orders.filter((w) => w.scheduled_date === d.iso);
-                  return (
-                    <div key={d.iso} className="border-r border-ink-100 last:border-r-0 relative">
-                      <div className="relative" style={{ height: hourHeight * HOURS.length }}>
-                        {HOURS.map((h) => (
-                          <div key={h} className="border-b border-ink-50" style={{ height: hourHeight }} />
-                        ))}
-                        {dayOrders.map((w) => {
-                          const hourIdx = HOURS.indexOf((w.scheduled_time ?? '09:00').split(':')[0]);
-                          if (hourIdx < 0) return null;
-                          const top = hourIdx * hourHeight;
-                          const height = (w.duration_hrs ?? 1) * hourHeight - 4;
-                          return (
-                            <button
-                              key={w.id}
-                              onClick={() => onSelect(w)}
-                              className={cn('absolute left-1 right-1 rounded-md px-2 py-1 text-left text-white text-xs shadow-sm hover:shadow-md hover:opacity-90 transition overflow-hidden cursor-pointer', serviceBg(w.service_type))}
-                              style={{ top: top + 2, height: Math.max(height, 32) }}
-                            >
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-semibold text-[10px]">{w.scheduled_time}</span>
-                                <Badge className={cn('text-[9px] py-0 px-1', priorityColor(w.priority))}>{w.priority}</Badge>
-                              </div>
-                              <div className="font-medium text-[11px] truncate mt-0.5">{w.client}</div>
-                              <div className="text-[10px] opacity-90 truncate">{w.service_type}</div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </Card>
+                    <div className={cn('font-medium text-[11px] mt-0.5', compact ? 'line-clamp-2 leading-tight break-words' : 'truncate')}>{w.client}</div>
+                    {!compact && <div className="text-[10px] opacity-90 truncate">{w.service_type}</div>}
+                  </button>
+                );
+              })
+            }
+          />
         </>
       )}
 
@@ -337,65 +382,37 @@ function TeamCalendar({ onSelect, role }: { onSelect: (w: any) => void; role: 'a
             <AgendaList orders={visibleOrders.filter((w) => w.scheduled_date === days[selectedDayIdx].iso)} onSelect={onSelect} techMap={techMap} />
           </div>
 
-          <Card pad={false} className="overflow-hidden hidden md:block">
-            <div className="grid border-b border-ink-100 bg-ink-50/40" style={{ gridTemplateColumns: '56px repeat(7, 1fr)' }}>
-              <div className="border-r border-ink-100" />
-              {days.map((d) => (
-                <div key={d.iso} className="px-4 py-3 text-center border-r border-ink-100 last:border-r-0">
-                  <div className="text-xs font-medium text-ink-500">{d.label}</div>
-                  <div className="text-sm font-bold text-ink-900">{d.dateLabel}</div>
-                </div>
-              ))}
-            </div>
-
-            <div className="overflow-x-auto">
-              <div className="min-w-[980px] grid" style={{ gridTemplateColumns: '56px repeat(7, 1fr)' }}>
-                <div className="border-r border-ink-100 relative" style={{ height: hourHeight * HOURS.length }}>
-                  {HOURS.map((h) => (
-                    <div key={h} className="border-b border-ink-50 flex items-start justify-end pr-1.5 pt-0.5" style={{ height: hourHeight }}>
-                      <span className="text-[10px] text-ink-400">{h}:00</span>
+          <WeekGrid
+            days={days}
+            renderDay={(d, { compact, mini }) => {
+              const dayOrders = visibleOrders.filter((w) => w.scheduled_date === d.iso);
+              return dayOrders.map((w, idx) => {
+                const hourIdx = HOURS.indexOf((w.scheduled_time ?? '09:00').split(':')[0]);
+                if (hourIdx < 0) return null;
+                const top = hourIdx * hourHeight;
+                const height = (w.duration_hrs ?? 1) * hourHeight - 4;
+                const tech = w.technician_id ? techMap.get(w.technician_id) : null;
+                const overlapOffset = dayOrders.slice(0, idx).filter((o) => o.scheduled_time === w.scheduled_time).length * (mini ? 4 : 6);
+                const edge = mini ? 2 : 4;
+                return (
+                  <button
+                    key={w.id}
+                    onClick={() => onSelect(w)}
+                    title={`${w.scheduled_time} · ${w.client} · ${tech ? tech.full_name : 'Unassigned'}`}
+                    className={cn('absolute rounded-md text-left text-white text-xs shadow-sm hover:shadow-md hover:opacity-95 hover:z-20 transition overflow-hidden cursor-pointer', mini ? 'px-1 py-0.5' : 'px-2 py-1', serviceBg(w.service_type))}
+                    style={{ top: top + 2 + overlapOffset, left: edge + overlapOffset, right: edge, height: Math.max(height, 32) }}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="font-semibold text-[10px]">{w.scheduled_time}</span>
+                      {tech && !mini && <Avatar initials={tech.initials} color="bg-white/25" size="xs" />}
                     </div>
-                  ))}
-                </div>
-
-                {days.map((d) => {
-                  const dayOrders = visibleOrders.filter((w) => w.scheduled_date === d.iso);
-                  return (
-                    <div key={d.iso} className="border-r border-ink-100 last:border-r-0 relative">
-                      <div className="relative" style={{ height: hourHeight * HOURS.length }}>
-                        {HOURS.map((h) => (
-                          <div key={h} className="border-b border-ink-50" style={{ height: hourHeight }} />
-                        ))}
-                        {dayOrders.map((w, idx) => {
-                          const hourIdx = HOURS.indexOf((w.scheduled_time ?? '09:00').split(':')[0]);
-                          if (hourIdx < 0) return null;
-                          const top = hourIdx * hourHeight;
-                          const height = (w.duration_hrs ?? 1) * hourHeight - 4;
-                          const tech = w.technician_id ? techMap.get(w.technician_id) : null;
-                          const overlapOffset = dayOrders.slice(0, idx).filter((o) => o.scheduled_time === w.scheduled_time).length * 6;
-                          return (
-                            <button
-                              key={w.id}
-                              onClick={() => onSelect(w)}
-                              className={cn('absolute rounded-md px-2 py-1 text-left text-white text-xs shadow-sm hover:shadow-md hover:opacity-95 hover:z-20 transition overflow-hidden cursor-pointer', serviceBg(w.service_type))}
-                              style={{ top: top + 2 + overlapOffset, left: 4 + overlapOffset, right: 4, height: Math.max(height, 32) }}
-                            >
-                              <div className="flex items-center justify-between gap-1.5">
-                                <span className="font-semibold text-[10px]">{w.scheduled_time}</span>
-                                {tech && <Avatar initials={tech.initials} color="bg-white/25" size="xs" />}
-                              </div>
-                              <div className="font-medium text-[11px] truncate mt-0.5">{w.client}</div>
-                              <div className="text-[10px] opacity-90 truncate">{tech ? tech.full_name : 'Unassigned'}</div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </Card>
+                    <div className={cn('font-medium text-[11px] mt-0.5', compact ? 'line-clamp-2 leading-tight break-words' : 'truncate')}>{w.client}</div>
+                    {!compact && <div className="text-[10px] opacity-90 truncate">{tech ? tech.full_name : 'Unassigned'}</div>}
+                  </button>
+                );
+              });
+            }}
+          />
         </>
       )}
 

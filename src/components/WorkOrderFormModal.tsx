@@ -3,6 +3,8 @@ import { Modal, Avatar, Badge } from '@/components/ui';
 import { supabase } from '@/lib/supabase';
 import { syncTrackingSessionsForWorkOrder } from '@/lib/otTracking';
 import { useTeamSkills, SkillChips } from '@/components/TeamSkills';
+import { useAuth } from '@/lib/auth';
+import { WorkOrderHistory } from '@/components/WorkOrderHistory';
 
 
 interface PersonOption {
@@ -98,6 +100,7 @@ export function WorkOrderFormModal({
   onSaved: () => void;
 }) {
   const isEdit = !!order;
+  const { profile } = useAuth();
   const [people, setPeople] = useState<PersonOption[]>([]);
     const { skills: teamSkills, canSee: canSeeSkills } = useTeamSkills();
   const [client, setClient] = useState(order?.client ?? '');
@@ -300,37 +303,59 @@ export function WorkOrderFormModal({
       const { error: updateError } = await supabase.from('work_orders').update(payload).eq('id', orderId);
       if (updateError) { setSaving(false); setError(updateError.message); return; }
     } else {
-      const { data: created, error: insertError } = await supabase
-        .from('work_orders')
-        .insert({ ...payload, code: genCode() })
-        .select()
-        .single();
+      // The database assigns the next free code (WO-YYYY-0001, 0002...). If that part is not installed yet, the old
+      // way (a code made here) is used, so creating orders never stops working.
+      const insertOrder = (extra: { code?: string }) => supabase.from('work_orders').insert({ ...payload, ...extra }).select().single();
+      let { data: created, error: insertError } = await insertOrder({});
+      if (insertError?.code === '23502') ({ data: created, error: insertError } = await insertOrder({ code: genCode() }));
       if (insertError || !created) { setSaving(false); setError(insertError?.message || 'Unable to create work order.'); return; }
+      if (!created.code) await supabase.from('work_orders').update({ code: genCode() }).eq('id', created.id);
       orderId = created.id;
     }
 
-    // Reconcile assignees: clear and re-insert (simplest, avoids diffing)
-    await supabase.from('work_order_assignees').delete().eq('work_order_id', orderId);
-    if (selectedIds.length > 0) {
-      const rows = selectedIds.map((user_id) => ({
+    // Reconcile assignees: compare with what is saved right now and only remove / add the differences.
+    // (Same final result as clearing and re-inserting, but an unchanged person is not removed and added again,
+    // so the order history only records real changes.)
+    // (A brand-new order has no assignees yet, so there is nothing to compare.)
+    const { data: currentRows } = isEdit
+      ? await supabase.from('work_order_assignees').select('user_id').eq('work_order_id', orderId)
+      : { data: [] as { user_id: string }[] };
+    const currentIds: string[] = (currentRows ?? []).map((r: { user_id: string }) => r.user_id);
+    const toRemove = currentIds.filter((id) => !selectedIds.includes(id));
+    const toAdd = selectedIds.filter((id) => !currentIds.includes(id));
+    if (toRemove.length > 0) {
+      await supabase.from('work_order_assignees').delete().eq('work_order_id', orderId).in('user_id', toRemove);
+    }
+    if (toAdd.length > 0) {
+      const rows = toAdd.map((user_id) => ({
         work_order_id: orderId,
         user_id,
         role_on_order: people.find((p) => p.id === user_id)?.role === 'supervisor' ? 'supervisor' : 'technician',
       }));
       const { error: assignError } = await supabase.from('work_order_assignees').insert(rows);
       if (assignError) { setSaving(false); setError(`Saved, but assigning people failed: ${assignError.message}`); return; }
+    }
 
-      // Notify each assigned person
+    if (selectedIds.length > 0) {
+      // Notify each assigned person, in Spanish, saying what happened
       const { data: { user: caller } } = await supabase.auth.getUser();
-      const notifRows = selectedIds.map((user_id) => ({
-        user_id,
-        type: 'work_order_assigned',
-        title: isEdit ? `Work order updated: ${client}` : `New work order assigned: ${client}`,
-        body: `${site} · ${scheduledDate} at ${scheduledTime}`,
-        unread: true,
-        actor_id: caller?.id ?? null,
-        related_work_order_id: orderId,
-      }));
+      const day = (v: unknown) => (typeof v === 'string' && v ? v.slice(0, 10).split('-').reverse().join('/') : '');
+      const when = (d: unknown, t: unknown) => `${day(d)} a las ${String(t ?? '').slice(0, 5)}`;
+      const nowWhen = when(scheduledDate, scheduledTime);
+      const timeChanged = isEdit && !!order?.scheduled_time && order.scheduled_time !== scheduledTime;
+      const rescheduled = isEdit && (!!dateChanged || timeChanged);
+      const notifRows = selectedIds.map((user_id) => {
+        const isNewPerson = !isEdit || !initialIds.includes(user_id);
+        return {
+          user_id,
+          type: 'work_order_assigned',
+          title: isNewPerson ? `Nueva orden asignada: ${client}` : rescheduled ? `Orden reprogramada: ${client}` : `Orden actualizada: ${client}`,
+          body: !isNewPerson && rescheduled ? `Antes: ${when(originalDate, order?.scheduled_time)} · Ahora: ${nowWhen}` : `${site} · ${nowWhen}`,
+          unread: true,
+          actor_id: caller?.id ?? null,
+          related_work_order_id: orderId,
+        };
+      });
       await supabase.from('notifications').insert(notifRows);
     }
 
@@ -527,6 +552,8 @@ export function WorkOrderFormModal({
         </div>
         <p className="text-xs text-ink-400 mt-1.5">Se agregará al Google Calendar de cada persona asignada que haya conectado su cuenta (Perfil → Seguridad). Si no marcas a nadie, no se agrega a ningún calendario.</p>
       </div>
+
+      {isEdit && order?.id && profile?.role === 'coordinador' && <WorkOrderHistory orderId={order.id} people={people} />}
     </Modal>
   );
 }
